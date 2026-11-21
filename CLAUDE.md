@@ -1,0 +1,214 @@
+# CLAUDE.md
+
+Project memory for Claude Code and contributors. Read it at the start of every session and keep it current (see "Maintaining this file" at the bottom).
+
+## What this is
+
+**智能医疗客服系统 / Multi-Agent Medical Inquiry Assistant**, a production-grade LangGraph application on the **Gemini API**. Patients describe symptoms, ask medical questions, upload lab or exam reports (PDF), and get help from a team of specialist agents coordinated by a supervisor. Conversations persist across sessions, and the system remembers patient facts (with consent) between sessions.
+
+| Capability | Implementation |
+|---|---|
+| Hub-and-spoke multi-agent (中心辐射式架构) | One supervisor routes each turn to one specialist; specialists never call each other directly |
+| Two-layer memory (双层记忆) | `AsyncPostgresSaver` (short-term, per thread) + `AsyncPostgresStore` (long-term, per user) |
+| Session management (会话管理) | App-owned `sessions` table + checkpoints: list, resume, history, fork/regenerate, delete, per-session run lease |
+| Tool calling (工具调用) | Gemini function calling: `handoff`, `save_patient_info`, `get_report`/`ask_report`, plus a medical search tool (see Decision log) |
+| Document processing (文档处理) | PDF upload → bytes in Postgres → Gemini Files API (re-uploaded on demand) → schema-validated extraction → report agent |
+| Production connection pool (生产级连接池) | One `psycopg_pool.AsyncConnectionPool` per process, shared by saver, store, and app queries |
+
+**Status:** Phases 0–2 are built and tested (see [Roadmap](#roadmap--status)). Nothing has been run against the live Gemini API yet (no key in the dev environment).
+
+**Full design:** [docs/architecture.md](docs/architecture.md). **LangGraph concepts and technical value:** [docs/langgraph-walkthrough.md](docs/langgraph-walkthrough.md).
+
+## Tech stack
+
+Versions current on PyPI on 2026-11-21. Minimums pinned in `pyproject.toml`; `uv.lock` is committed.
+
+- Python 3.12, managed with **uv**
+- **langgraph** 1.2.x, **langgraph-checkpoint-postgres** 3.2.x, **langgraph-cli** for `langgraph dev` / Studio
+- **google-genai** 3.6.x (official Google Gen AI SDK, `generateContent` API), called directly, not through LangChain wrappers
+- **psycopg** 3.3 + **psycopg-pool** 3.3; **PostgreSQL 17 + pgvector** (`pgvector/pgvector:pg17`)
+- **FastAPI** + Uvicorn, SSE via `StreamingResponse`; **pydantic** v2 + **pydantic-settings**
+- **pypdf** for page counting and validation only; Gemini reads PDF content natively
+- Frontend: **Streamlit** (MVP). Tooling: ruff, pyright, pytest + pytest-asyncio
+
+**Models (free tier):** specialists use `gemini-3.8-flash` (stable). The supervisor router uses `gemini-3.5-flash-lite`, because free-tier limits are per model, so the router gets its own quota bucket. On HTTP 429 the client retries once on `MODEL_FALLBACK` (`gemini-3.5-flash-lite`). Tune `thinking_level` per agent before changing models. Gemini 4 and `gemini-3.1-pro-preview` are paid-only.
+
+> **Free tier = synthetic data only.** On the free tier Google may use prompts and responses to improve its products, and human reviewers may read them. Never send real patient data with a free-tier key. Production needs a billing-enabled project (or Vertex AI) and a data-processing review (HIPAA/PIPL).
+
+## Architecture at a glance
+
+```
+            Streamlit UI ──HTTP/SSE──► FastAPI ──► compiled LangGraph (one per process)
+                                         │                 │
+                               sessions / documents         ├─ AsyncPostgresSaver  (checkpoints, per thread)
+                                  (app tables)              ├─ AsyncPostgresStore  (memory, per user)
+                                         └──────┬───────────┘
+                                     AsyncConnectionPool ──► PostgreSQL + pgvector
+
+Graph (one run per user turn):
+  START → load_context → supervisor ─┬─► emergency ─────────────────────► END
+                                     ├─► inquiry   ⇄ inquiry_tools   (问诊)    ─┐
+                                     ├─► knowledge ⇄ knowledge_tools (医学知识) ─┤ call_model ⇄ run_tools node pairs
+                                     ├─► report    ⇄ report_tools    (报告解读) ─┤ built by one factory
+                                     └─► general   ⇄ general_tools   (通用客服) ─┘ → END   (handoff: *_tools → supervisor, max 2 hops)
+```
+
+- **load_context**: resets per-turn counters and composes the turn's single user `Content`. On a thread's first turn it adds long-term memory as a tagged `<patient_context>` part.
+- **supervisor**: deterministic checks first (red flags → `emergency`; attachments → `report`; hop limit → `general`), then an LLM router with structured output `{agent, risk_level, reason}` on a fresh one-message request. A router failure falls back to `general`.
+- **inquiry**: multi-turn symptom collection, triage level, department recommendation. Tools: `handoff` (+ `save_patient_info` in Phase 3).
+- **knowledge**: medical knowledge Q&A. Tools: `handoff` (+ search in Phase 3).
+- **report**: explains reports from structured extractions. Tools: `handoff` (+ `get_report`/`ask_report` in Phase 4).
+- **general**: greetings, service FAQ, off-topic, and the fallback route.
+- **emergency**: fixed localized template (120, crisis line 12356), no LLM call.
+
+## Repository layout
+
+```
+src/inquiry/
+  config.py              # pydantic-settings: env → Settings (models, thinking levels, bounds)
+  db/pool.py             # AsyncConnectionPool create/health
+  db/migrate.py          # applies migrations/*.sql + saver/store .setup()
+  db/sessions.py         # sessions repository (ownership-scoped, run lease)
+  llm/client.py          # LLMClient protocol + GeminiClient (streaming, fallback, finish reasons)
+  llm/history.py         # render_for_agent() (the ONLY history prep) + router/UI renderers
+  graph/state.py         # InquiryState, RunContext, append_only reducer, add_message
+  graph/builder.py       # build_graph() → StateGraph (compiled in api lifespan)
+  graph/studio.py        # graph for `langgraph dev`
+  graph/load_context.py  graph/supervisor.py  graph/emergency.py
+  graph/agents/base.py   # AgentConfig + add_agent() factory (call_model ⇄ run_tools)
+  graph/agents/{inquiry,knowledge,report,general}.py
+  tools/                 # Tool/ToolResult plumbing, handoff (save_patient_info, get_report: planned)
+  memory/long_term.py    # namespaces + first-turn patient context
+  prompts/*.md           # system prompts + _safety.md, loaded once at import
+  safety/red_flags.py    # deterministic emergency patterns (zh + en)
+  safety/templates.py    # emergency + fallback replies
+  api/main.py            # FastAPI app + lifespan;  api/streaming.py (background turn → SSE)
+  api/routes/            # health, sessions, chat (documents, profile: planned)
+frontend/app.py          # Streamlit client
+migrations/*.sql         # app-owned tables only
+tests/ (unit, graph, contract) tests/integration/ tests/live/   evals/
+```
+
+## Core invariants (do not break)
+
+1. **Message history is append-only.** Never edit, reorder, or delete an earlier entry in `state["messages"]`. These are Gemini `Content` dicts (`role: "user" | "model"`). Gemini 3+ returns 400 when a function-call turn's `thought_signature` is missing or altered, and edits also break implicit caching. There is no system role in `contents`, so per-session context is a tagged part of the first user turn.
+2. **Each agent's system prompt and tool list are frozen constants.** Never interpolate per-request data (dates, profile, memory) into `system_instruction`.
+3. **Shared history is sent unchanged.** `llm/history.py::render_for_agent()` is the only place history is prepared for a request, and it is an identity transform (it validates and makes a shallow copy). The only part merging allowed happens at capture time in `PartAccumulator`: adjacent *unsigned* text parts from a stream are concatenated, and signed parts are never merged or dropped.
+4. **Store SDK output as plain JSON dicts**, via `part.model_dump(mode="json", exclude_none=True)`. Signatures become base64 strings and round-trip byte-identically through checkpoints. Never store SDK objects.
+5. **One connection pool per process**, opened in the FastAPI lifespan with `kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row}` (what LangGraph's own `from_conn_string` uses). Note that `prepare_threshold=0` *prepares every statement*; `None` is what disables them. Behind PgBouncer in transaction mode, use PgBouncer ≥ 1.21 with `max_prepared_statements`.
+6. **Compile the graph once per process**, in the lifespan, with the shared saver and store.
+7. **`user_id` comes from `RunContext` (auth), never from model output.** Store namespaces use `runtime.context.user_id`.
+8. **Untrusted content (PDF text, web results, user input) never goes into a system instruction** and never gains tool-calling authority. Treat it as tagged data.
+9. **The emergency path is deterministic first.** Red-flag regexes run before any LLM call. They handle negation ("没有胸痛") and educational framing ("胸痛的常见原因"), and never skip self-harm or poisoning. `evals/red_flags.jsonl` must hit 100% recall (enforced in `tests/test_safety.py`).
+10. **Medical scope.** No definitive diagnosis, prescribing, or dosing changes. `prompts/_safety.md` is appended to every agent prompt.
+11. **Nodes containing `interrupt()` must be idempotent before the interrupt.** Keep confirmation-gated tools in their own node.
+12. **A tool round returns all `function_response` parts in ONE user Content**, echoing each call's `id`. Failures return `{"error": ...}` (Gemini's convention) and are never dropped; successes return `{"output": ...}`.
+13. **Specialists are node pairs in the main graph, not compiled subgraphs.** With an append-only list and no message IDs, a subgraph node duplicates history, and a `Command.PARENT` handoff drops the subgraph's pending writes. Both were reproduced on langgraph 1.2.24.
+14. **Every turn ends with a model message.** LLM errors, blocked responses, and quota exhaustion append a canned reply (`kind="fallback"`), so history keeps alternating and the outcome survives a refresh. Partial output from a blocked turn is never persisted.
+
+## Gemini API conventions
+
+Check the current docs (ai.google.dev redirects to aistudio.google.com/docs) or inspect the installed SDK before changing LLM code. Model IDs and features move fast.
+
+- Use `client.aio.models.generate_content_stream` / `generate_content` (stateless `generateContent`). Don't use the Interactions API, because our checkpoints are the source of truth for history.
+- Thinking: `ThinkingConfig(thinking_level=LOW|MEDIUM|HIGH)`. It can't be disabled on current Flash models, and `minimal` returns 400 on `gemini-3.8-flash`. Thinking tokens count toward `max_output_tokens` (default 16384). Leave `include_thoughts` off.
+- Levels per route (tune with evals): supervisor `low`, general `low`, inquiry `medium`, knowledge `medium`, report Q&A `medium`, report extraction `high`, titles/summaries `low`.
+- Don't send `temperature`/`top_p`/`top_k`. For JSON, use `response_mime_type="application/json"` + `response_json_schema` (Pydantic schema with titles stripped), then `model_validate_json`.
+- Tools: `FunctionDeclaration(parameters_json_schema=...)`, with automatic function calling disabled (the graph owns the loop). Mode is `AUTO`, and switches to `NONE` once `max_tool_rounds` is spent. Validate args server-side with the Pydantic model.
+- Stream every agent turn, forwarding visible text via `runtime.stream_writer`. `finish_reason` handling: `STOP` → ok. `MAX_TOKENS` → keep the content. `SAFETY`/`PROHIBITED_CONTENT`/`BLOCKLIST`/`SPII`/`RECITATION` or `prompt_feedback.block_reason` → blocked, canned reply. `MALFORMED_FUNCTION_CALL`, `MISSING_THOUGHT_SIGNATURE` (a history bug), etc. → error, canned reply.
+- Errors: the SDK retries 408/5xx. A 429 is retried once on the fallback model, not in place, since daily quotas don't recover in seconds. Then map: `ClientError` 429 → quota, other `ClientError` → bad_request (logged), `ServerError` / `httpx.TransportError` → unavailable.
+- Caching is implicit (automatic) and depends on invariants 1–2. Each turn logs `cached_content_token_count`.
+- Search: Google Search grounding is "Not available" on the free tier for Gemini 3+, and the Gemini API can't filter domains (`exclude_domains` is Vertex-only).
+- PDFs: Files API files expire after **48 hours**. Keep bytes in Postgres, re-upload when expired, and never put `file_data` parts into shared history (they would go stale). Gemini has no document citations, so page references come from the extraction schema.
+
+## LangGraph conventions
+
+- `StateGraph(InquiryState, context_schema=RunContext)`. Nodes take `(state, runtime: Runtime[RunContext])` and use `runtime.store` / `runtime.stream_writer`.
+- Route with `Command(goto=..., update=...)`, declaring targets with `-> Command[Literal[...]]` or `add_node(..., destinations=...)`. A handoff is `{agent}_tools` returning `Command(goto="supervisor")` within the same graph.
+- New-turn input is `{"turn_input": {"text", "attachments"}}`. Invoke with `config={"configurable": {"thread_id": session_id}, "recursion_limit": 25}`, `context=RunContext(...)`, and `stream_mode=["custom", "updates"]`. `"messages"` mode emits nothing for direct SDK calls.
+- Bounds: `hops` ≤ 2, `tool_rounds` ≤ 4 (then tools are disabled), `recursion_limit`.
+- History and branching: `aget_state`, `aget_state_history`. To regenerate, re-run with input `None` from the checkpoint whose `next == ("supervisor",)`. Delete with `checkpointer.adelete_thread`. Never hand-edit `checkpoints*`/`store*`.
+
+## API conventions
+
+- A chat turn runs in a background task that feeds an SSE queue, so a client disconnect doesn't cancel it. Shutdown waits up to 30 s for in-flight turns.
+- One turn per session at a time: an atomic `sessions.running_until` lease, with 409 on conflict. Chat is also refused (409) while an interrupt is pending.
+- Every session endpoint checks ownership (404 on mismatch). Dev auth is the `X-User-Id` header until Phase 6 (JWT).
+- SSE events are `start`, `route`, `token`, `replace`, `tool`, `error`, `interrupt`, `done`, plus a `: ping` heartbeat every 15 s.
+
+## Data & memory
+
+- **Short-term:** checkpoints keyed by `thread_id` (= `sessions.id`).
+- **Long-term namespaces:** `("patients", user_id, "profile")` key=field → `{value, source, session_id, updated_at}`; `("patients", user_id, "reports")` key=document id → extraction + summary; `("patients", user_id, "episodes")` key=thread id → session summary.
+- **App tables:** `sessions(id, user_id, title, status, last_agent, running_until, ...)`; `documents(id, user_id, session_id, filename, sha256, pages, content bytea, file_uri, file_expires_at, status, ...)`.
+- Deleting a session removes its checkpoints, `documents` rows (cascade), Files API files, and `episodes` entry. Deleting a user removes everything under `("patients", user_id, ...)`.
+
+## Commands
+
+```bash
+uv sync --all-extras                            # install deps (incl. Streamlit)
+cp .env.example .env                            # then set GEMINI_API_KEY
+docker compose up -d db                         # Postgres 17 + pgvector
+uv run python -m inquiry.db.migrate             # app tables + saver/store .setup()  (idempotent)
+uv run uvicorn inquiry.api.main:app --reload    # API on :8000
+uv run streamlit run frontend/app.py            # UI on :8501
+uv run langgraph dev                            # LangGraph Studio (uses langgraph.json)
+uv run pytest                                   # unit + graph + contract tests, no network
+uv run pytest -m integration                    # needs docker db + migrate
+uv run pytest -m live                           # real Gemini API, ~3 calls, needs key
+uv run python evals/run_routing.py              # routing accuracy on the real router
+uv run ruff check . && uv run ruff format . && uv run pyright
+```
+
+On this Mac uv was installed with `pip install --user uv`; if it's not on PATH, it lives at `~/Library/Python/3.12/bin/uv`.
+
+Env vars (see `.env.example`): `GEMINI_API_KEY`, `DATABASE_URL`, `DB_POOL_MIN_SIZE`, `DB_POOL_MAX_SIZE`, `MODEL_DEFAULT`, `MODEL_<AGENT>`, `MODEL_FALLBACK`, `THINKING_<AGENT>`, `LLM_MAX_OUTPUT_TOKENS`, `LOCALE`, `EMERGENCY_NUMBER`, `CRISIS_HOTLINE`, `DEV_DEFAULT_USER`, `API_URL` (frontend).
+
+## Testing
+
+- **Unit + graph:** `FakeLLM` in `tests/conftest.py` (scripted routes and turns), with graphs compiled on `InMemorySaver` + `InMemoryStore`. No network.
+- **History contract (`tests/test_gemini_client.py`):** the real graph and real google-genai SDK over an `httpx.MockTransport`. It asserts that turn 2's request carries turn 1's `contents` byte-identically (signatures included), with identical `systemInstruction` and `tools`. Gemini has no server-side "prefix mismatch → error" switch, so this test plus `tests/live/` are the guard.
+- **Integration (`-m integration`):** real Postgres. Covers the API end to end, persistence across an app restart, ownership checks, the run lease, full delete, and 20 concurrent turns on a 3-connection pool.
+- **Live (`-m live`):** checks that the real API accepts our stored history, including replay under a different system prompt (the handoff case).
+- **Evals:** `evals/red_flags.jsonl` (recall 100%, in CI) and `evals/routing.jsonl` + `run_routing.py` (target ≥ 95%). **Synthetic data only. Never commit real patient data.**
+
+## Roadmap & status
+
+- [x] **Phase 0: Scaffolding.** pyproject/uv, docker-compose, config, pool + lifespan, `/healthz`, migrate command, ruff/pyright/pytest, CI
+- [x] **Phase 1: Vertical slice.** AsyncPostgresSaver, SSE chat endpoint, sessions CRUD + checkpoints view, run lease, Streamlit UI
+- [x] **Phase 2: Hub-and-spoke.** Supervisor (rules + structured-output router), 4 specialists, emergency node, handoff + hop limit, routing eval set
+- [ ] **Phase 3: Tools + long-term memory.** Done: store wiring, first-turn memory read. To do: `save_patient_info` + `interrupt()` + `/resume`, profile API, knowledge search tool
+- [ ] **Phase 4: Documents.** Upload endpoint, Files API with re-upload, structured extraction, `get_report`/`ask_report`, extraction evals
+- [ ] **Phase 5: Session features.** Regenerate/fork endpoint, LLM titles (titles are truncated first messages for now), episode summaries, semantic memory search
+- [ ] **Phase 6: Hardening.** Auth, rate limits, PHI-safe logging, tracing, load test, Dockerfile, live evals in CI
+
+**First steps with an API key:** `uv run pytest -m live`, then `uv run python evals/run_routing.py`. Still unverified against the real API: (a) a thread whose previous turn crashed before the model replied ends up with two consecutive user Contents; (b) from Phase 3 on, the history will contain function calls that the current agent doesn't declare. If either returns 400, see Open decision 3.
+
+## Open decisions
+
+1. **Knowledge search backend (Phase 3).** Option one is the MedlinePlus web service: free, NIH, authoritative, but English/Spanish only. Option two is Google Search grounding: paid tier, unrestricted, citations post-filtered to the allow-list. Leaning toward both behind `SEARCH_BACKEND`, defaulting to MedlinePlus.
+2. **Auth provider and deployment target (Phase 6).**
+3. **Fallback if the live checks above fail:** give every specialist the same declared tool set and enforce per-agent permissions in `run_tools`, and/or merge a dangling user turn at capture time.
+
+## Decision log
+
+- **2026-11-21:** Hub-and-spoke with one specialist per turn. Specialists may hand back to the supervisor (max 2 hops) but never call each other.
+- **2026-11-21: Switched the LLM provider from Claude to Gemini (free tier).** Reason: the project should run at no cost. What it costs us: free-tier data may be used by Google (so synthetic data only), tight per-model rate limits, no free web search, no document citations, and Files API expiry. This supersedes the Claude-era decisions on the SDK, thinking-block stripping, server-side refusal fallbacks, and the same-model-for-every-agent rule.
+- **2026-11-21:** Call Gemini through the official `google-genai` SDK (`generateContent`) inside nodes. Not `langchain-google-genai` (we need byte-exact parts, including signatures) and not the Interactions API (stateful; we keep history in checkpoints). Cost: our own tool loop, and `stream_mode="custom"` for tokens.
+- **2026-11-21:** Shared history is sent unchanged (`render_for_agent` is the identity). Gemini's docs say to resend every signature exactly, and they don't bind signatures to the system prompt or tools the way Claude's thinking blocks are bound. So the Claude-era strip transform is gone. The live test covers cross-agent replay.
+- **2026-11-21:** Router on `gemini-3.5-flash-lite`, specialists on `gemini-3.8-flash`, fallback to Flash-Lite on 429. Free-tier quotas are per model. Cost: router quality on Lite must be confirmed by the routing evals.
+- **2026-11-21:** Specialists are factory-built node pairs, not subgraphs (invariant 13). Cost: a flatter graph in Studio.
+- **2026-11-21:** One user Content per turn, with memory as a tagged part of the first one. Gemini has no system role in `contents`, and this keeps strict user/model alternation.
+- **2026-11-21:** Turns run as background tasks with a Postgres run lease, so a disconnect or double-submit can't leave a half-written or interleaved thread.
+- **2026-11-21:** Red flags use clause-scoped negation and an educational-framing exemption for physical categories only. Otherwise every "没有胸痛" answer to a screening question would hijack the chat. Cost: some regex complexity, covered by 93 eval cases.
+- **2026-11-21:** PDFs never enter shared history, because Files API files expire after 48 h. Bytes live in Postgres, and `ask_report` runs as a stateless sub-call that re-uploads on demand. Cost: no direct "look at the PDF" in the main loop, and page references come from the extraction.
+- **2026-11-21:** Knowledge search becomes a client-side tool against authoritative sources (Google Search is paid-only and unfilterable). The backend choice is Open decision 1.
+- **2026-11-21:** Resolved earlier open questions: Streamlit for the MVP; zh-CN default (replies follow the user's language, emergency 120, crisis line 12356); embeddings via `gemini-embedding-001` (free tier) when semantic search lands.
+- **2026-11-21:** Corrected the pool rationale. `prepare_threshold=0` prepares statements and doesn't disable them (verified in the psycopg source); it is kept to match LangGraph.
+
+## Maintaining this file
+
+- Update **Status**, **Roadmap** checkboxes, and **Commands** whenever a phase lands or a command changes.
+- Add a dated **Decision log** entry for every architectural choice, including why and what it costs.
+- When a design detail changes, update `docs/architecture.md` too. This file stays the summary, and the docs hold the depth.
+- Keep this file under about 250 lines. Move detail into `docs/`.

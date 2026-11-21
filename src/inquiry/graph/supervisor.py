@@ -1,0 +1,96 @@
+"""Supervisor (hub): deterministic rules first, then a structured-output LLM router."""
+
+from __future__ import annotations
+
+import logging
+from typing import Any, Literal
+
+from langgraph.runtime import Runtime
+from langgraph.types import Command
+from pydantic import BaseModel, Field
+
+from inquiry import prompts
+from inquiry.config import Settings
+from inquiry.graph.state import InquiryState, RunContext
+from inquiry.llm.client import LLMClient, LLMError
+from inquiry.llm.history import last_user_text, transcript_for_router
+from inquiry.safety import red_flags
+
+log = logging.getLogger(__name__)
+
+Destination = Literal["emergency", "inquiry", "knowledge", "report", "general"]
+DESTINATIONS: tuple[str, ...] = ("emergency", "inquiry", "knowledge", "report", "general")
+
+ROUTER_PROMPT = prompts.load("supervisor", with_safety=False)
+
+
+class RouteDecision(BaseModel):
+    agent: Literal["inquiry", "knowledge", "report", "general"]
+    risk_level: Literal["low", "medium", "high", "emergency"]
+    reason: str = Field(description="One short sentence")
+
+
+def router_input(state: InquiryState) -> list[dict[str, Any]]:
+    """A fresh single-message request: frozen system prompt + this rendered user turn."""
+    meta = state.get("message_meta", [])
+    history = transcript_for_router(state.get("messages", []), meta)
+    sections = [
+        f"<recent_conversation>\n{history or '(none)'}\n</recent_conversation>",
+        f"<current_message>\n{last_user_text(meta)}\n</current_message>",
+    ]
+    if state.get("hops", 0) > 0:
+        sections.append(
+            f'<handoff from="{state.get("active_agent")}">\n'
+            f"{state.get('handoff_reason') or ''}\n</handoff>"
+        )
+    return [{"role": "user", "parts": [{"text": "\n\n".join(sections)}]}]
+
+
+# No return annotation: an inferred type keeps the `runtime` parameter name LangGraph needs.
+def make_supervisor(llm: LLMClient, settings: Settings):
+    async def supervisor(state: InquiryState, runtime: Runtime[RunContext]) -> Command[Destination]:
+        hops = state.get("hops", 0)
+
+        def go(dest: Destination, **route: Any) -> Command[Destination]:
+            route = {"agent": dest, **route}
+            return Command(goto=dest, update={"route": route})
+
+        if hops == 0:
+            # 1. Deterministic safety: red flags on the current message, before any LLM.
+            hit = red_flags.match(last_user_text(state.get("message_meta", [])))
+            if hit:
+                return go(
+                    "emergency", risk_level="emergency", reason="red_flag", category=hit.category
+                )
+            # 2. Deterministic: a turn carrying new documents goes to the report agent.
+            if state.get("pending_attachments"):
+                return go("report", risk_level="unknown", reason="attachment")
+
+        # 3. Loop guard: too many handoffs this turn.
+        if hops >= settings.max_hops:
+            return go("general", risk_level="unknown", reason="hop_limit")
+
+        # 4. LLM router (structured output).
+        try:
+            decision = await llm.generate_json(
+                label="supervisor",
+                model=settings.model_for("supervisor"),
+                system=ROUTER_PROMPT,
+                contents=router_input(state),
+                schema=RouteDecision,
+                thinking=settings.thinking_for("supervisor"),
+            )
+        except LLMError as e:
+            log.warning("router unavailable (%s); falling back to general", e.kind)
+            return go("general", risk_level="unknown", reason=f"router_unavailable:{e.kind}")
+
+        if decision.risk_level == "emergency":
+            return go(
+                "emergency", risk_level="emergency", reason=decision.reason, category="llm_risk"
+            )
+        dest: Destination = decision.agent
+        if hops > 0 and dest == state.get("active_agent"):
+            dest = "general"  # never bounce straight back to the agent that handed off
+        return go(dest, risk_level=decision.risk_level, reason=decision.reason)
+
+    return supervisor

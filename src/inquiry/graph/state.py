@@ -1,0 +1,68 @@
+"""Graph state, run context and reducers."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Annotated, Any, Literal, TypedDict
+
+if TYPE_CHECKING:
+    from langgraph.graph import StateGraph
+
+AgentName = Literal["inquiry", "knowledge", "report", "general"]
+MessageKind = Literal["user", "model", "tool", "emergency", "fallback"]
+
+
+def append_only(left: list[Any] | None, right: list[Any] | Any | None) -> list[Any]:
+    """The only way `messages` / `message_meta` change: append (invariant 1)."""
+    base = list(left or [])
+    if right is None:
+        return base
+    return base + (right if isinstance(right, list) else [right])
+
+
+class TurnInput(TypedDict):
+    text: str
+    attachments: list[str]
+
+
+class InquiryState(TypedDict, total=False):
+    # Gemini Content dicts (JSON mode), exactly as sent to / received from the API.
+    messages: Annotated[list[dict[str, Any]], append_only]
+    # Parallel to `messages`: {"agent", "kind", "text"?}. Kept outside the Content because
+    # the API rejects unknown keys, and because the UI needs the user's raw text without
+    # the patient-context part that load_context prepends on the first turn.
+    message_meta: Annotated[list[dict[str, Any]], append_only]
+    turn_input: TurnInput | None  # graph input for a new turn; consumed by load_context
+    route: dict[str, Any] | None  # last routing decision
+    active_agent: str | None
+    last_finish: Literal["tools", "done"] | None
+    hops: int  # supervisor re-entries this turn (handoffs)
+    tool_rounds: int  # tool rounds this turn
+    handoff_reason: str | None
+    context_loaded: bool  # long-term memory injected into this thread?
+    pending_attachments: list[str]  # document ids attached to this turn
+
+
+@dataclass(frozen=True)
+class RunContext:
+    """Per-run context (context_schema). Comes from auth on every request, is never
+    checkpointed, and can't be forged by the model (invariant 7)."""
+
+    user_id: str
+    session_id: str
+    locale: str = "zh-CN"
+    emergency_number: str = "120"
+    crisis_hotline: str = "12356"
+
+
+type GraphBuilder = StateGraph[InquiryState, RunContext, InquiryState, InquiryState]
+
+
+def add_message(
+    content: dict[str, Any], *, agent: str | None, kind: MessageKind, text: str | None = None
+) -> dict[str, Any]:
+    """State update appending one message plus its parallel meta entry."""
+    meta: dict[str, Any] = {"agent": agent, "kind": kind}
+    if text is not None:
+        meta["text"] = text
+    return {"messages": [content], "message_meta": [meta]}

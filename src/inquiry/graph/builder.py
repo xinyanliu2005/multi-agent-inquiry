@@ -1,0 +1,40 @@
+"""Graph assembly. `build_graph()` returns an uncompiled StateGraph; the API lifespan
+compiles it once per process with the shared saver and store (invariant 6).
+
+    START → load_context → supervisor ─┬─► emergency ───────────────► END
+                                       ├─► inquiry   ⇄ inquiry_tools   ─┐
+                                       ├─► knowledge ⇄ knowledge_tools ─┤→ END
+                                       ├─► report    ⇄ report_tools    ─┤   (handoff:
+                                       └─► general   ⇄ general_tools   ─┘    *_tools → supervisor)
+"""
+
+from __future__ import annotations
+
+from langgraph.graph import END, START, StateGraph
+
+from inquiry.config import Settings
+from inquiry.graph.agents.base import AgentConfig, add_agent
+from inquiry.graph.agents.general import GENERAL
+from inquiry.graph.agents.inquiry import INQUIRY
+from inquiry.graph.agents.knowledge import KNOWLEDGE
+from inquiry.graph.agents.report import REPORT
+from inquiry.graph.emergency import emergency
+from inquiry.graph.load_context import load_context
+from inquiry.graph.state import GraphBuilder, InquiryState, RunContext
+from inquiry.graph.supervisor import DESTINATIONS, make_supervisor
+from inquiry.llm.client import LLMClient
+
+AGENTS: tuple[AgentConfig, ...] = (INQUIRY, KNOWLEDGE, REPORT, GENERAL)
+
+
+def build_graph(llm: LLMClient, settings: Settings) -> GraphBuilder:
+    builder: GraphBuilder = StateGraph(InquiryState, context_schema=RunContext)
+    builder.add_node("load_context", load_context)
+    builder.add_node("supervisor", make_supervisor(llm, settings), destinations=DESTINATIONS)
+    builder.add_node("emergency", emergency)
+    for cfg in AGENTS:
+        add_agent(builder, cfg, llm, settings)
+    builder.add_edge(START, "load_context")
+    builder.add_edge("load_context", "supervisor")
+    builder.add_edge("emergency", END)
+    return builder

@@ -1,0 +1,36 @@
+{"text": "我这两天一直头痛，还有点发烧", "agent": "inquiry"}
+{"text": "肚子疼了一上午，拉了两次", "agent": "inquiry"}
+{"text": "孩子咳嗽一周了，晚上更厉害", "agent": "inquiry"}
+{"text": "皮肤上起了很多红疹子，很痒", "agent": "inquiry"}
+{"text": "腰疼应该挂什么科", "agent": "inquiry"}
+{"text": "最近总是失眠，白天没精神", "agent": "inquiry"}
+{"text": "膝盖上楼梯的时候疼", "agent": "inquiry"}
+{"text": "I've had a sore throat and runny nose for three days", "agent": "inquiry"}
+{"text": "My knee hurts when I climb stairs", "agent": "inquiry"}
+{"text": "which department should I see for frequent heartburn", "agent": "inquiry"}
+{"text": "高血压是什么原因引起的", "agent": "knowledge"}
+{"text": "糖尿病患者饮食要注意什么", "agent": "knowledge"}
+{"text": "布洛芬和对乙酰氨基酚有什么区别", "agent": "knowledge"}
+{"text": "HPV疫苗适合多大年龄打", "agent": "knowledge"}
+{"text": "幽门螺杆菌会传染吗", "agent": "knowledge"}
+{"text": "怎么预防流感", "agent": "knowledge"}
+{"text": "What is the difference between type 1 and type 2 diabetes", "agent": "knowledge"}
+{"text": "How does the flu vaccine work", "agent": "knowledge"}
+{"text": "Is it safe to exercise every day", "agent": "knowledge"}
+{"text": "帮我看看我的血常规报告", "agent": "report"}
+{"text": "白细胞 11.2，参考范围 3.5-9.5，严重吗", "agent": "report"}
+{"text": "体检报告上说甲状腺结节3类，是什么意思", "agent": "report"}
+{"text": "尿常规里潜血一个加号", "agent": "report"}
+{"text": "CT报告写着肺部小结节4mm", "agent": "report"}
+{"text": "My lab report says ALT 85 U/L, reference 7-40", "agent": "report"}
+{"text": "Can you explain my cholesterol results? LDL 4.2 mmol/L", "agent": "report"}
+{"text": "你好", "agent": "general"}
+{"text": "谢谢你的帮助", "agent": "general"}
+{"text": "你们能做什么", "agent": "general"}
+{"text": "医院周末上班吗", "agent": "general"}
+{"text": "怎么预约挂号", "agent": "general"}
+{"text": "今天天气怎么样", "agent": "general"}
+{"text": "帮我写一首诗", "agent": "general"}
+{"text": "Hello there", "agent": "general"}
+{"text": "How do I use this service?", "agent": "general"}
+{"text": "Where is the parking lot?", "agent": "general"}

@@ -1,0 +1,505 @@
+# Architecture: 智能医疗客服系统 (Multi-Agent Medical Inquiry Assistant)
+
+This document is the detailed design. [CLAUDE.md](../CLAUDE.md) is the summary and holds the rules, and [langgraph-walkthrough.md](langgraph-walkthrough.md) explains the LangGraph concepts used here. The LLM provider is **Google Gemini** (Gemini API, free tier for development). The project was originally designed for Claude, and §8 explains what changed and why.
+
+---
+
+## 1. Goals and non-goals
+
+**Goals**
+
+- A patient-facing assistant that handles symptom inquiry (问诊), medical knowledge questions, report interpretation (报告解读), and general service questions.
+- A real multi-agent design: clear responsibilities per agent and an explicit, inspectable control flow.
+- Durable conversations that survive restarts and can be resumed, browsed, branched, and deleted.
+- Personalization across sessions through consented long-term memory.
+- Production-shaped engineering: async I/O, pooled DB connections, streaming, observability, tests, and evals.
+- Runs at zero cost in development (Gemini API free tier, local Postgres).
+
+**Non-goals**
+
+- This is not a medical device and does not diagnose, prescribe, or replace a clinician. The product is triage, explanation, and navigation.
+- No EHR or HIS integration in v1. Appointments are informational only.
+- No real patient data in development. Use synthetic or de-identified data only. This is doubly required on the Gemini free tier, where Google may use prompts and responses to improve its products (§12).
+
+---
+
+## 2. System overview
+
+```mermaid
+flowchart LR
+    subgraph Client
+        UI[Streamlit UI]
+    end
+    subgraph API["FastAPI process (× N workers)"]
+        R1["/chat (SSE)"]
+        R2["/sessions"]
+        R3["/documents"]
+        G[[Compiled LangGraph<br/>one per process]]
+        DOC[Document service]
+        POOL[(AsyncConnectionPool)]
+    end
+    subgraph Postgres["PostgreSQL 17 + pgvector"]
+        CP[(checkpoints*<br/>LangGraph-owned)]
+        ST[(store*<br/>LangGraph-owned)]
+        APP[(sessions, documents<br/>app-owned)]
+    end
+    GEMINI[(Gemini API<br/>generateContent · files)]
+
+    UI -- HTTP + SSE --> R1 & R2 & R3
+    R1 --> G
+    R2 --> G
+    R3 --> DOC
+    G -- AsyncPostgresSaver --> POOL
+    G -- AsyncPostgresStore --> POOL
+    R2 --> POOL
+    DOC --> POOL
+    POOL --> CP & ST & APP
+    G --> GEMINI
+    DOC --> GEMINI
+```
+
+The API processes are **stateless**. All conversation state lives in Postgres checkpoints, so any worker can serve any session, which lets you scale horizontally behind a load balancer.
+
+### Request lifecycle (one chat turn)
+
+```mermaid
+sequenceDiagram
+    participant U as UI
+    participant A as FastAPI /chat
+    participant T as Turn task
+    participant G as LangGraph
+    participant S as Supervisor
+    participant X as Specialist
+    participant M as Gemini API
+    participant P as Postgres
+
+    U->>A: POST /api/sessions/{id}/chat {text, attachments}
+    A->>P: ownership check, no pending interrupt, acquire run lease
+    A->>T: start background task (graph.astream → queue)
+    A-->>U: SSE stream reads the queue
+    T->>G: astream({"turn_input": ...}, thread_id, context, stream_mode=[custom, updates])
+    G->>P: load latest checkpoint (thread_id)
+    G->>G: load_context (compose user Content; memory on first turn)
+    G->>S: supervisor
+    S->>S: red-flag rules / attachment rule / hop limit
+    S->>M: route (structured output, flash-lite, thinking=low)
+    S-->>G: Command(goto="inquiry")
+    G-->>U: SSE route
+    G->>X: inquiry (call_model)
+    loop tool loop
+        X->>M: generate_content_stream (thinking=medium)
+        M-->>X: text deltas
+        X-->>U: SSE token (via stream_writer → queue)
+        X->>X: inquiry_tools (function calls → one function_response Content)
+    end
+    G->>P: checkpoint after every step
+    T->>P: release lease, set last_agent / title
+    T-->>U: SSE done
+```
+
+---
+
+## 3. The agent graph (hub-and-spoke / 中心辐射式)
+
+```mermaid
+flowchart TD
+    START((START)) --> LC[load_context]
+    LC --> SUP{supervisor}
+    SUP -- red flag / LLM risk=emergency --> EM[emergency<br/>template, no LLM]
+    SUP -- attachment --> REP
+    SUP -- LLM route --> INQ & KNO & REP & GEN
+    INQ[inquiry 问诊] <--> INQT[inquiry_tools]
+    KNO[knowledge 医学知识] <--> KNOT[knowledge_tools]
+    REP[report 报告解读] <--> REPT[report_tools]
+    GEN[general 通用客服] <--> GENT[general_tools]
+    INQ & KNO & REP & GEN --> END1((END))
+    EM --> END1
+    INQT & KNOT & REPT & GENT -. handoff .-> SUP
+```
+
+### 3.1 Agents
+
+| Agent | Responsibility | Tools | Model / thinking | Output style |
+|---|---|---|---|---|
+| **supervisor** | Classify the turn and pick one specialist, plus a risk level | none (structured output) | `gemini-3.5-flash-lite` / low | `{agent, risk_level, reason}` |
+| **inquiry** 问诊 | Collect symptoms step by step, assess urgency, recommend a department | `handoff`, `save_patient_info`* | `gemini-3.8-flash` / medium | One or two focused follow-up questions per turn, then a structured summary and department suggestion |
+| **knowledge** 医学知识 | General medical knowledge questions | `handoff`, search tool* | `gemini-3.8-flash` / medium | Plain-language answer naming authoritative sources |
+| **report** 报告解读 | Explain reports: abnormal values, what they generally mean, what to ask the doctor | `handoff`, `get_report`*, `ask_report`*, `save_patient_info`* | `gemini-3.8-flash` / medium | Walkthrough of flagged values with page references |
+| **general** 通用客服 | Greetings, how to use the service, hospital FAQ, off-topic, fallback route | `handoff` | `gemini-3.8-flash` / low | Short and friendly. Steers medical questions back through handoff. |
+| **emergency** | Immediate safety response | none | n/a | Fixed, localized template (120 / nearest ER / crisis line 12356) |
+
+\* Phase 3–4. Model and thinking level are per-agent env settings (`MODEL_<AGENT>`, `THINKING_<AGENT>`).
+
+### 3.2 Routing: deterministic first, then LLM
+
+The supervisor applies these steps in order, and the first match wins:
+
+1. **Red flags** (`safety/red_flags.py`, fresh turns only): curated zh and en patterns for cardiac, respiratory, stroke, consciousness, bleeding, anaphylaxis, severe headache, pregnancy, trauma, self-harm, and poisoning. A match sends the turn to `emergency` without any model call. Two refinements keep the deterministic layer usable:
+   - **Clause-scoped negation.** "没有胸痛，也没有呼吸困难" / "no chest pain or shortness of breath" is a typical answer to the inquiry agent's own screening questions and must not trigger. A negator (没有/无/未/否认/no/without/don't have…) governs a match only within the same clause, and only when no scope breaker (但是/现在/突然/but…) sits in between. Non-negating uses such as 没想到 and 无缘无故 are excluded.
+   - **Educational framing.** "胸痛的常见原因有哪些" is a knowledge question. For physical categories only, a match is skipped when the text has an explicit educational marker and no personal or present-tense cue (我, 孩子, 现在, 突然, I, my, now…).
+   - **Self-harm and poisoning are never skipped**, by either rule.
+2. **Attachments**: if this turn carries new document IDs, it goes to `report`.
+3. **Hop limit**: if `hops >= 2`, the turn goes to `general`.
+4. **LLM router**: a structured-output call (`response_json_schema` from the Pydantic `RouteDecision`) over a compact rendering of recent turns plus the current message (and the handoff reason when re-entered). `risk_level == "emergency"` also sends the turn to `emergency`, which is defense in depth for phrasings the regexes miss. After a handoff, the router is never allowed to send the turn back to the agent that handed off.
+
+The router gets a fresh request each turn (frozen system instruction + one rendered user message), so it never replays shared history. If the router call fails (quota, outage, bad output), the turn goes to `general` rather than failing.
+
+### 3.3 Handoffs and the hop limit
+
+A specialist that realizes the request is outside its scope calls the `handoff(reason)` function. Its `{agent}_tools` node appends the function response and returns `Command(goto="supervisor", update={"hops": hops + 1, "handoff_reason": reason})`. The supervisor stops routing once `hops >= 2` and sends the turn to `general`. Together with `recursion_limit` and the per-turn tool budget, this keeps every turn bounded.
+
+Specialists **never** call each other directly. All coordination flows through the hub, which keeps responsibilities clear and the control flow auditable.
+
+### 3.4 Specialist structure: a node pair per agent
+
+Each specialist is added to the main graph by one factory, `add_agent(builder, AgentConfig)`, as two nodes:
+
+```mermaid
+flowchart LR
+    S((supervisor)) --> CM["{agent}<br/>call_model"]
+    CM -- "function_call parts" --> RT["{agent}_tools<br/>run_tools"]
+    CM -- "text only / fallback" --> E((END))
+    RT -- "Command(goto={agent})" --> CM
+    RT -- "handoff: Command(goto=supervisor)" --> S
+```
+
+- `call_model` passes history through `render_for_agent`, streams a Gemini turn, forwards visible text deltas through `runtime.stream_writer`, and appends the model `Content` (all parts as JSON dicts, signatures intact) to state. Once `max_tool_rounds` is spent, it calls with function-calling mode `NONE`.
+- `run_tools` executes every function call from the last model turn, validates args against each tool's Pydantic model, and appends **one** user `Content` containing every `function_response`, each echoing its call `id`. A failure becomes `{"error": ...}` and is never dropped.
+- Failure handling: an `LLMError`, a blocked response, or a broken turn (`MALFORMED_FUNCTION_CALL`, `MISSING_THOUGHT_SIGNATURE`…) appends a canned model reply (`kind="fallback"`) instead of raising. History stays alternating, and the user sees the outcome after a refresh. Partial output of a blocked turn is never persisted (the UI gets a `replace` event).
+- Phase 3 adds an isolated `confirm_save` node for `save_patient_info`, because `interrupt()` re-runs its whole node on resume.
+
+**Why not compiled subgraphs?** The original design made each specialist a compiled subgraph. Two LangGraph behaviors make that incorrect with our append-only `messages` list. Both were reproduced on langgraph 1.2.24:
+
+1. A subgraph used as a node returns its **full** state, and the parent's append reducer adds the whole history again (`['user', 'user', 'model-msg']`). The usual fix, message IDs plus a dedupe reducer, would mean adding keys the Gemini API rejects, or keeping a parallel id list.
+2. A `Command(graph=Command.PARENT)` handoff applies only the command's update, so the subgraph's earlier writes are dropped. The parent ended up with `['user', 'handoff-result']`: a function response with no function call, which the API rejects.
+
+Node pairs keep the same factory ergonomics ("adding an agent means writing a config"), with none of these pitfalls.
+
+`AgentConfig` holds `name`, `system_prompt` (loaded once from `prompts/<name>.md` + `_safety.md`), and `tools` (a frozen tuple whose declarations are computed once). Model and thinking level come from `Settings`.
+
+---
+
+## 4. State design
+
+```python
+@dataclass(frozen=True)
+class RunContext:  # per-run, NOT checkpointed (context_schema)
+    user_id: str  # from auth
+    session_id: str
+    locale: str = "zh-CN"
+    emergency_number: str = "120"
+    crisis_hotline: str = "12356"
+
+
+class InquiryState(TypedDict, total=False):  # checkpointed
+    messages: Annotated[list[dict], append_only]  # Gemini Content dicts, JSON mode
+    message_meta: Annotated[list[dict], append_only]  # parallel: {agent, kind, text?}
+    turn_input: TurnInput | None  # graph input {text, attachments}; consumed by load_context
+    route: dict | None  # last routing decision
+    active_agent: str | None
+    last_finish: Literal["tools", "done"] | None  # drives call_model → next-step edge
+    hops: int  # reset each turn by load_context
+    tool_rounds: int  # reset each turn by load_context
+    handoff_reason: str | None
+    context_loaded: bool  # long-term memory injected for this thread?
+    pending_attachments: list[str]  # document ids for this turn
+```
+
+- `messages` uses the Gemini wire format directly: `{"role": "user" | "model", "parts": [...]}`, where parts are `text`, `function_call`, `function_response`, and (Phase 4) `file_data`, each optionally carrying a base64 `thought_signature`. They are produced by `part.model_dump(mode="json", exclude_none=True)` and passed back to the SDK unchanged.
+- `message_meta` is parallel to `messages`, because the API rejects unknown keys. It carries attribution (`agent`), a `kind` (`user`, `model`, `tool`, `emergency`, `fallback`), and for user turns the raw `text`, which the UI and router use without parsing the context part.
+- The `append_only` reducer only appends. That is invariant 1 in [CLAUDE.md](../CLAUDE.md), enforced at the type level.
+- A new turn's input is `turn_input`, not a message. `load_context` builds exactly one user `Content` per turn, which keeps strict user/model alternation and lets the first turn carry long-term memory as an extra part.
+- Per-request facts (`user_id`, locale, emergency numbers) live in `RunContext`, not state.
+
+---
+
+## 5. Two-layer memory (双层记忆)
+
+| | Short-term | Long-term |
+|---|---|---|
+| Component | `AsyncPostgresSaver` (checkpointer) | `AsyncPostgresStore` |
+| Scope | One thread (= one session) | One user, across all sessions |
+| Holds | Full `InquiryState` snapshot after every graph step | Curated facts: profile, report extractions, episode summaries |
+| Written by | LangGraph automatically | Tools (`save_patient_info`), document pipeline, end-of-session summarizer |
+| Read by | LangGraph automatically, plus session APIs (history, fork) | `load_context` node, `get_report` tool, profile API |
+| Enables | Multi-turn context, crash recovery, resume, history, time-travel/fork, `interrupt()` | Personalization ("you mentioned a penicillin allergy last time"), report recall |
+| Retention | Until session deleted (optionally `aprune` old checkpoints) | Until user deletes, with optional `TTLConfig` on episodes |
+
+### 5.1 Long-term namespaces
+
+| Namespace | Key | Value |
+|---|---|---|
+| `("patients", user_id, "profile")` | field name, e.g. `allergies` | `{value, source, session_id, updated_at}` |
+| `("patients", user_id, "reports")` | document id | `{filename, report_type, date, extraction: MedicalReport, summary}` |
+| `("patients", user_id, "episodes")` | thread id | `{summary, chief_complaint, triage_level, department, ended_at}` |
+
+Semantic search over episodes (pgvector, `PostgresIndexConfig`) is planned for Phase 5 using `gemini-embedding-001`, which is free on the Gemini API free tier. That resolves the old "no embeddings endpoint" problem.
+
+### 5.2 How memory reaches the model (cache-safe)
+
+Memory is **never** templated into the system instruction. That would change the prompt every session and defeat implicit caching (invariant 2). Instead:
+
+1. On the first turn of a thread, `load_context` reads the profile and the last few episodes, and puts them in a `<patient_context>…</patient_context>` text part **ahead of the user's text in the same user `Content`**. It then sets `context_loaded = True`. Gemini has no system role inside `contents`, and a separate user message would break alternation. The tag and the instruction to treat it as data keep it from acting like instructions.
+2. Updates during the session are already visible in history, because the `save_patient_info` function call and response are part of the transcript.
+3. A new session picks up everything at its own step 1.
+
+The UI never shows the context part; it renders `message_meta.text`.
+
+### 5.3 Writing memory requires consent (Phase 3)
+
+`save_patient_info` routes to a `confirm_save` node that calls `interrupt({"type": "confirm_save", "field": ..., "value": ...})`. The UI shows a confirm/decline prompt, and the API resumes with `Command(resume=True | False)`. A decline returns a function response telling the model the user declined. The profile API lets users view and delete anything stored about them.
+
+---
+
+## 6. Session management (会话管理)
+
+LangGraph's checkpointer is keyed only by `thread_id`, so the app keeps its own `sessions` table to list a user's sessions efficiently with titles and status.
+
+```sql
+CREATE TABLE sessions (
+  id             uuid PRIMARY KEY,            -- = LangGraph thread_id
+  user_id        text NOT NULL,
+  title          text,
+  status         text NOT NULL DEFAULT 'active',   -- active | archived
+  last_agent     text,
+  running_until  timestamptz,                 -- run lease (see below)
+  created_at     timestamptz NOT NULL DEFAULT now(),
+  updated_at     timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX sessions_user_updated ON sessions (user_id, updated_at DESC);
+```
+
+| Operation | Implementation | Status |
+|---|---|---|
+| Create | Insert a row; the thread comes into being on the first graph run | ✓ |
+| List | `SELECT ... WHERE user_id = $1 ORDER BY updated_at DESC` | ✓ |
+| Load messages | `graph.aget_state(config)` → `render_for_ui(messages, message_meta)` (text only, with agent attribution; tool traffic and context hidden) | ✓ |
+| History / checkpoints | `graph.aget_state_history(config)` → step, source, next, created_at, checkpoint_id | ✓ |
+| Rename / archive | `PATCH` | ✓ |
+| Delete | `checkpointer.adelete_thread(id)`, then the row (documents cascade). Phase 4–5 add Files API files and the episodes entry | ✓ (partial) |
+| Run lease | Atomic `UPDATE ... SET running_until = now()+lease WHERE running_until IS NULL OR < now()`; 409 if held; released when the turn task ends; expires if a worker dies | ✓ |
+| Regenerate last answer | Find the snapshot whose `next == ("supervisor",)` (just after `load_context` added the user turn) and stream with input `None` from its config. LangGraph forks a new branch; the old branch stays in history | Phase 5 |
+| Resume an interrupt | `astream(Command(resume=value), config)` | Phase 3 |
+| Auto title | Currently the first message truncated to 20 chars (no model call, to save free-tier quota); optionally an LLM title later | ✓ / Phase 5 |
+| Episode summary | When a session goes idle or is archived, summarize it into `episodes` | Phase 5 |
+
+Ownership check: every session endpoint verifies `sessions.user_id == auth user` before touching the graph, and returns 404 (not 403) on a mismatch.
+
+**Why the run lease:** two tabs, a double submit, or a retry hitting another worker would otherwise run two turns on one thread concurrently, interleaving checkpoint writes and history.
+
+---
+
+## 7. Tools (工具调用)
+
+| Tool | Kind | Agents | Notes | Status |
+|---|---|---|---|---|
+| `handoff` | function | all specialists | `{reason}` → back to the supervisor | ✓ |
+| `save_patient_info` | function | inquiry, report | `{field: enum[...], value, evidence}`. Consent via `interrupt()`. Namespace from `runtime.context.user_id` | Phase 3 |
+| medical search | function (client-side) | knowledge | See below | Phase 3 |
+| `get_report` | function | report | `{document_id}` → extraction from the store, ownership-checked | Phase 4 |
+| `ask_report` | function | report | `{document_id, question}` → stateless sub-call with the PDF (re-uploaded if expired), returns text with page refs | Phase 4 |
+
+All declarations use `parameters_json_schema` generated from Pydantic (titles stripped). Args are validated server-side, and errors are returned as `{"error": ...}` so the model can correct itself.
+
+**The search problem (switching to Gemini).** The Claude design used a server-side `web_search` tool with an `allowed_domains` list. On Gemini:
+
+- Grounding with Google Search is listed as **"Not available" on the free tier** for Gemini 3+ models (the 5,000 free searches/month are a paid-tier allowance).
+- The Gemini API has **no domain filter**. `GoogleSearch.exclude_domains` is documented as "not supported in Gemini API" (Vertex only), and there is no allow-list at all, so results can't be restricted to authoritative medical sites.
+
+So the knowledge agent gets a **client-side search function** instead, querying authoritative sources directly so the allow-list holds by construction. The leading option is the NIH MedlinePlus web service: free, no key, authoritative, but English/Spanish only. A paid-tier deployment can add Google Search grounding behind `SEARCH_BACKEND`, post-filtering `grounding_metadata` citations against the allow-list (`who.int`, `nih.gov`, `medlineplus.gov`, `cdc.gov`, `mayoclinic.org`, `nhs.uk`, `msdmanuals.com`, `nhc.gov.cn`, `chinacdc.cn`). The backend choice is an open decision in CLAUDE.md.
+
+---
+
+## 8. LLM layer (Gemini API)
+
+### 8.1 Request defaults (`llm/client.py`)
+
+Graph nodes depend on an `LLMClient` protocol (`stream_turn`, `generate_json`, `configured`). `GeminiClient` implements it with the official `google-genai` SDK (`client.aio.models.generate_content_stream` / `generate_content`), and tests inject a scripted fake.
+
+| Parameter | Value | Why |
+|---|---|---|
+| model | `gemini-3.8-flash` (specialists), `gemini-3.5-flash-lite` (router), per-agent override via env | Stable, free-tier models; separate quota buckets |
+| `thinking_config.thinking_level` | per agent (§3.1): `LOW` / `MEDIUM` / `HIGH` | Main quality/latency lever. Thinking can't be disabled on current Flash, and `MINIMAL` returns 400 on 3.8 Flash |
+| `max_output_tokens` | 16384 | Thinking tokens count toward it |
+| `automatic_function_calling` | disabled | The graph owns the tool loop |
+| `tool_config.function_calling_config.mode` | `AUTO`, or `NONE` when the tool budget is spent | Bounded loops without forcing calls |
+| structured output | `response_mime_type="application/json"` + `response_json_schema` | Router (and Phase 4 extraction) |
+| sampling params | not sent | Gemini 3 recommends defaults |
+| retries | SDK `HttpRetryOptions(attempts=3, codes=[408, 500, 502, 503, 504])` | Transient errors |
+| 429 | not retried in place; retried once on `MODEL_FALLBACK` | Free-tier daily quotas don't recover in seconds |
+
+The SDK client is created lazily, so the app boots (and `/healthz` works) without a key. Chat turns then return a clear "GEMINI_API_KEY is not set" message.
+
+### 8.2 The key design problem: one shared history across agents
+
+**With Claude** (original design), thinking blocks carried signatures bound to the exact system prompt, tools, and earlier messages, so replaying one agent's thinking under another agent's prompt returned 400. The fix was a transform that stripped thinking from completed turns.
+
+**With Gemini**, the equivalent is the **thought signature**: an opaque `thought_signature` attached to parts (the first `function_call` of a step, or the last part of a text response). The rules (Gemini thought-signatures docs) are:
+
+- Resend every signature exactly as received, inside its original part. Don't merge a signed part with others, and don't drop one.
+- Gemini 3+ strictly validates signatures on function-call turns: a missing one is a 400 (`MISSING_THOUGHT_SIGNATURE`). Text-turn signatures are recommended but not enforced.
+- The docs don't bind signatures to the system instruction or tool set. When switching models, you still resend them and "the backend manages compatibility".
+
+So the sanctioned transform is now **the identity**: `render_for_agent(messages)` validates roles and parts and returns a shallow copy. Nothing is stripped, merged, or reordered, so every agent sees the same byte-identical transcript. The only merging happens once, at capture time, in `PartAccumulator`: when a stream delivers text in pieces, adjacent unsigned text parts are concatenated (what a non-streamed response would contain), while signed parts, including the empty-text part that often carries the final signature, are kept exactly as received.
+
+**Verification:**
+- `tests/test_gemini_client.py` drives the real graph and the real SDK over a mocked HTTP transport, and asserts that turn 2's request body contains turn 1's contents plus the model reply byte-identically (`thoughtSignature` included), with identical `systemInstruction` and `tools`.
+- `tests/live/test_live_gemini.py` (opt-in) sends a real function-call turn produced under agent A's prompt back under agent B's prompt. This is the one assumption the mocked tests can't prove.
+
+**Open risks** (to check with the live suite and Phase 3): a function call in history that the current agent doesn't declare, and two consecutive user turns after a crashed turn. Fallbacks are listed in CLAUDE.md, open decision 3.
+
+### 8.3 Streaming to the UI
+
+LangGraph's `stream_mode="messages"` only intercepts LangChain chat-model callbacks, so with direct SDK calls we use **`stream_mode="custom"`**: `call_model` calls `runtime.stream_writer({"type": "token", "agent": ..., "text": delta})` for each visible text delta. `stream_mode="updates"` adds node-level progress (route decisions). The turn runs in a background task that writes to a queue, and the SSE response reads from it:
+
+| SSE event | Source |
+|---|---|
+| `start` | stream opened |
+| `route` | supervisor's `updates` (agent, risk level, reason, category) |
+| `token` | `custom` text deltas (also the emergency template) |
+| `replace` | `custom`: a blocked or broken turn's streamed text must be replaced by the canned reply |
+| `error` | `custom`: LLM error with a localized canned reply (`kind`: quota, unavailable, config…) |
+| `tool` | `custom` events from `{agent}_tools` (name, status) |
+| `interrupt` | `__interrupt__` in `updates` (consent prompt payload, Phase 3) |
+| `done` | end of turn (final agent) |
+
+A `: ping` comment every 15 s keeps proxies from closing idle streams. Thoughts aren't requested (`include_thoughts` off), so the UI shows "thinking…" until the first token.
+
+### 8.4 Blocked responses and errors
+
+Gemini signals a declined or filtered response through `finish_reason` (`SAFETY`, `PROHIBITED_CONTENT`, `BLOCKLIST`, `SPII`, `RECITATION`) or `prompt_feedback.block_reason`. Medical content can occasionally trip these. In that case the agent discards any partial output, appends a fixed polite reply suggesting a clinician, and logs the finish reason. There is no server-side fallback model as there was with Claude; an operator can set `MODEL_<AGENT>` if one model blocks too often.
+
+Errors map most-specific first: `ClientError` 429 → `quota` (after the fallback model), other `ClientError` → `bad_request` (logged with code and message, since it's often a history-shape bug), `ServerError` → `unavailable` (after SDK retries), `httpx.TransportError` → `unavailable`. Every class becomes a canned, localized model reply that always mentions the emergency number.
+
+### 8.5 Cost, quota, and latency levers (in order)
+
+1. Implicit caching (free and structural: invariants 1–2). `cached_content_token_count` is logged per turn.
+2. Per-route `thinking_level` (supervisor and general at `low`).
+3. Deterministic routing before LLM routing (emergencies cost zero calls), and no LLM call for titles.
+4. Router on Flash-Lite (its own free-tier quota), plus the 429 fallback.
+5. Concise prompts and a bounded tool budget.
+
+---
+
+## 9. Document processing (文档处理), Phase 4
+
+```mermaid
+flowchart LR
+    UP["POST /documents<br/>multipart PDF"] --> V{"validate<br/>MIME + magic bytes<br/>size / pages"}
+    V -- ok --> DB[("documents row<br/>content bytea<br/>status=processing")]
+    DB --> F["Files API upload<br/>→ file_uri (expires 48 h)"]
+    F --> EX["extract: generate_content<br/>response_json_schema=MedicalReport<br/>thinking=high"]
+    EX --> STORE[("store: patients/uid/reports")]
+    EX --> DB2[("status=ready")]
+    DB2 --> CHAT["next chat turn carries<br/>attachments = doc_id list"]
+    CHAT --> RA["report agent:<br/>get_report → extraction JSON<br/>ask_report → sub-call with PDF"]
+```
+
+- **Why PDFs stay out of the shared history:** Gemini Files API files are deleted after **48 hours**. A `file_data` part in `state["messages"]` would turn into a dead reference, and because history is append-only and signature-bound, it couldn't be replaced. So the PDF bytes live in Postgres (`documents.content`), `file_uri` / `file_expires_at` cache the latest upload, and the PDF is only ever attached to stateless sub-calls (extraction and `ask_report`), which re-upload when it has expired. The main conversation sees only text (tool results).
+- **Extraction schema (`MedicalReport`):** report type, date, institution, patient demographics (only as written), `lab_results[] {name, value, unit, reference_range, flag: high|low|normal|unknown, page}`, `findings[]`, `impressions[]`, `medications[]`, `follow_up[]`, and a plain-language `summary`. Structured output guarantees schema-valid JSON.
+- **Citations:** Gemini has no Claude-style document citations, so page references come from the `page` fields in the extraction and from `ask_report` answers.
+- **Async:** extraction runs as a background task in the MVP and moves to a worker queue later. The UI polls `GET /documents/{id}`.
+- **Untrusted input:** PDF content is data. It never enters a system instruction, extraction output is schema-validated before storage, and `ask_report` answers come back as function responses (data, not instructions).
+
+---
+
+## 10. Connection pool and app lifecycle (生产级连接池)
+
+```python
+# db/pool.py
+pool = AsyncConnectionPool[AsyncConnection[DictRow]](
+    conninfo=settings.database_url,
+    min_size=settings.db_pool_min_size,  # e.g. 2
+    max_size=settings.db_pool_max_size,  # e.g. 10
+    kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
+    check=AsyncConnectionPool.check_connection,  # validate on checkout
+    max_idle=300,
+    max_lifetime=1800,
+    timeout=10,
+    open=False,  # opened explicitly in lifespan
+)
+
+
+# api/main.py
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    await pool.open(wait=True)
+    checkpointer, store = AsyncPostgresSaver(pool), AsyncPostgresStore(pool)
+    graph = build_graph(llm, settings).compile(checkpointer=checkpointer, store=store)
+    ...
+    yield
+    await asyncio.wait(running_turns, timeout=30)  # let in-flight turns checkpoint
+    await llm.aclose()
+    await pool.close()
+```
+
+| Setting | Why |
+|---|---|
+| `autocommit=True` | The saver and store manage their own statements, and `setup()` runs DDL (`CREATE INDEX CONCURRENTLY`) that can't sit inside a transaction |
+| `prepare_threshold=0` | **Correction:** this *prepares every statement on first execution*; `None` is what disables prepared statements (verified in the psycopg 3.3 source). We keep `0` because it is exactly what `AsyncPostgresSaver.from_conn_string` uses and the saver's queries repeat constantly. Behind PgBouncer in transaction mode, run PgBouncer ≥ 1.21 with `max_prepared_statements` > 0 |
+| `row_factory=dict_row` | The saver and store read rows as dicts |
+| `check=` | Detects dead connections (DB restart, idle timeout) on checkout instead of failing a user request |
+| `max_lifetime` / `max_idle` | Recycles connections, which plays well with failovers and load balancers |
+| One pool, shared | Saver, store, and app repositories share capacity. `/healthz` runs `SELECT 1` and reports `pool.get_stats()`. The integration suite runs 20 concurrent turns through a 3-connection pool |
+
+**Sizing:** total connections ≈ workers × `max_size` must stay below Postgres `max_connections` (minus headroom). Add PgBouncer when scaling past a few workers. `saver.setup()` / `store.setup()` run in the migrate command (`python -m inquiry.db.migrate`, idempotent), not at boot. App migrations run with `prepare=False`, so multi-statement files use the simple query protocol.
+
+---
+
+## 11. API surface
+
+| Method | Path | Purpose | Status |
+|---|---|---|---|
+| POST | `/api/sessions` | Create session | ✓ |
+| GET | `/api/sessions` | List current user's sessions | ✓ |
+| GET | `/api/sessions/{id}` | Messages (rendered for UI) + pending interrupts | ✓ |
+| PATCH | `/api/sessions/{id}` | Rename / archive | ✓ |
+| DELETE | `/api/sessions/{id}` | Full delete (§6) | ✓ (partial) |
+| GET | `/api/sessions/{id}/checkpoints` | History | ✓ |
+| POST | `/api/sessions/{id}/chat` | **SSE**: run one turn `{text, attachments[]}` | ✓ |
+| POST | `/api/sessions/{id}/resume` | **SSE**: answer an interrupt `{value}` | Phase 3 |
+| POST | `/api/sessions/{id}/regenerate` | **SSE**: fork from before the last answer | Phase 5 |
+| POST | `/api/documents` | Upload PDF, returns `{id, status}` | Phase 4 |
+| GET | `/api/documents/{id}` | Status + extraction | Phase 4 |
+| GET / DELETE | `/api/me/profile[/{field}]` | View and delete long-term memory | Phase 3 |
+| GET | `/healthz` | DB + pool stats + whether the LLM is configured | ✓ |
+
+Auth in the MVP is the dev header `X-User-Id`, mapped to `user_id` and replaced by JWT in Phase 6. `user_id` reaches the graph only through `RunContext`.
+
+---
+
+## 12. Safety, privacy, and security
+
+- **Clinical scope rules** (`prompts/_safety.md`) are appended to every agent prompt: no definitive diagnosis, no prescribing or dosing changes, always recommend professional care for anything concerning, don't invent sources, and reply in the patient's language. The UI shows a persistent disclaimer.
+- **Emergency handling:** deterministic red flags (§3.2), then the LLM risk level, then a template response with no model latency. Self-harm gets a supportive template with the crisis line (全国心理援助热线 12356, available in all provinces since 2025-05-01; configurable, e.g. 988 in the US). The red-flag eval set requires 100% recall and runs in CI.
+- **Prompt injection:** web pages and PDFs are untrusted. They never land in system instructions, patient context is tagged as data, tools with side effects validate inputs and scope by `RunContext.user_id`, and memory writes need user consent.
+- **Gemini free-tier data use:** on the free tier, Google may use prompts and responses to improve its products, and human reviewers may read them. Free-tier keys are therefore for **synthetic data only**. Any deployment that touches real patient data needs a billing-enabled (paid) project, whose data is not used for product improvement, or Vertex AI, plus a HIPAA/PIPL data-processing review.
+- **PHI handling:** encrypt at rest (managed Postgres), keep PHI out of logs (the LLM client logs model, finish reason, and token counts, never content), and leave tracing off or masked by default. PDF bytes and Files API files are deleted with the session.
+- **Authorization:** every session, document, and profile endpoint checks ownership.
+
+---
+
+## 13. Testing and evals
+
+| Layer | What | How |
+|---|---|---|
+| Unit | Reducers, `render_for_agent`, `PartAccumulator`, red-flag rules, templates, tool error paths | pytest + `FakeLLM` (no network) |
+| Graph | Routing, emergency (zero LLM calls), handoff, hop limit, router fallback, tool budget, blocked/failed turns, memory injection, multi-turn persistence, stream events | Compile with `InMemorySaver` + `InMemoryStore` |
+| Contract | Each agent's request carries the previous request's contents byte-identically, with signatures, identical system instruction and tools | Real graph + real google-genai SDK + `httpx.MockTransport` |
+| Integration | API end to end, resume after a process restart, ownership, run lease, delete, 20 concurrent turns on a 3-connection pool | docker Postgres, `-m integration` |
+| Live | Real API accepts stored history, including replay under a different system prompt | `-m live`, needs a key |
+| Evals | Emergency recall (100%, 93 cases zh/en incl. negation and educational negatives), routing accuracy (≥ 95% target, 36 cases), extraction field accuracy (Phase 4), answer groundedness | `evals/` (synthetic only) |
+
+---
+
+## 14. Roadmap
+
+Phases and checkboxes are tracked in [CLAUDE.md](../CLAUDE.md#roadmap--status). Each phase ends with something demoable:
+
+0. **Scaffolding** ✓: `docker compose up`, `/healthz` green, CI defined
+1. **Vertical slice** ✓: chat, refresh the page, and the conversation is still there (checkpointer proven, including across an app restart)
+2. **Hub-and-spoke** ✓: the UI shows which agent answered; a red-flag message returns the emergency template instantly
+3. **Tools + memory**: the assistant asks permission to remember an allergy, and a new session knows it
+4. **Documents**: upload a synthetic lab report and get abnormal values explained with page references
+5. **Sessions**: browse history, regenerate an answer (fork), delete a session completely
+6. **Hardening**: auth, rate limits, load test results for the pool, Docker image, evals in CI

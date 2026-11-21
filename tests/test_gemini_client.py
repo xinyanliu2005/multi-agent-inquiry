@@ -1,0 +1,330 @@
+"""GeminiClient against the real google-genai SDK with a mocked HTTP transport.
+
+Includes the history contract test: across consecutive turns, each agent's request must
+carry the previous request's contents (plus the model reply) byte-identically, with
+identical system instruction and tools. That is what keeps thought signatures valid and
+implicit prompt caching effective.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from typing import Any
+
+import httpx
+import pytest
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.store.memory import InMemoryStore
+
+from conftest import cfg, ctx, turn_input
+from inquiry.graph.builder import build_graph
+from inquiry.graph.supervisor import RouteDecision
+from inquiry.llm.client import GeminiClient, LLMError, PartAccumulator
+
+Handler = Callable[[httpx.Request], httpx.Response]
+
+
+def sse(*chunks: dict[str, Any]) -> httpx.Response:
+    body = "".join(f"data: {json.dumps(c, ensure_ascii=False)}\r\n\r\n" for c in chunks)
+    return httpx.Response(200, content=body.encode(), headers={"content-type": "text/event-stream"})
+
+
+def text_stream(*pieces: str, signature: str = "c2lnLTE=", finish: str = "STOP") -> httpx.Response:
+    chunks: list[dict[str, Any]] = [
+        {"candidates": [{"content": {"role": "model", "parts": [{"text": p}]}}]} for p in pieces
+    ]
+    chunks.append(
+        {
+            "candidates": [
+                {
+                    "content": {
+                        "role": "model",
+                        "parts": [{"text": "", "thoughtSignature": signature}],
+                    },
+                    "finishReason": finish,
+                }
+            ],
+            "usageMetadata": {
+                "promptTokenCount": 50,
+                "candidatesTokenCount": 5,
+                "cachedContentTokenCount": 32,
+            },
+        }
+    )
+    return sse(*chunks)
+
+
+def route_json(agent: str, risk: str = "medium") -> httpx.Response:
+    text = json.dumps({"agent": agent, "risk_level": risk, "reason": "test"})
+    return httpx.Response(
+        200,
+        json={
+            "candidates": [
+                {"content": {"role": "model", "parts": [{"text": text}]}, "finishReason": "STOP"}
+            ]
+        },
+    )
+
+
+class Recorder:
+    def __init__(self, responder: Callable[[str, dict[str, Any]], httpx.Response]) -> None:
+        self.requests: list[tuple[str, dict[str, Any]]] = []
+        self.responder = responder
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        self.requests.append((str(request.url), body))
+        return self.responder(str(request.url), body)
+
+    def bodies(self, url_part: str) -> list[dict[str, Any]]:
+        return [b for u, b in self.requests if url_part in u]
+
+
+def client_for(handler: Handler, **kw: Any) -> GeminiClient:
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    return GeminiClient(api_key="test-key", http_client=http, retry_attempts=1, **kw)
+
+
+# --- PartAccumulator ------------------------------------------------------------------
+
+
+def test_accumulator_merges_plain_text_and_keeps_signed_parts_intact():
+    acc = PartAccumulator()
+    for p in [
+        {"text": "你好"},
+        {"text": "，请问"},
+        {"text": ""},
+        {"text": "", "thought_signature": "c2ln"},
+        {"text": "尾"},
+    ]:
+        acc.add(p)
+    assert acc.parts == [
+        {"text": "你好，请问"},
+        {"text": "", "thought_signature": "c2ln"},
+        {"text": "尾"},
+    ]
+
+
+def test_accumulator_never_merges_into_or_out_of_signed_parts():
+    acc = PartAccumulator()
+    acc.add({"text": "a", "thought_signature": "s1"})
+    acc.add({"text": "b"})
+    acc.add({"function_call": {"name": "handoff", "args": {}}, "thought_signature": "s2"})
+    acc.add({"text": "c"})
+    assert [list(p) for p in acc.parts] == [
+        ["text", "thought_signature"],
+        ["text"],
+        ["function_call", "thought_signature"],
+        ["text"],
+    ]
+
+
+# --- stream_turn / generate_json -------------------------------------------------------
+
+
+async def test_stream_turn_wire_format_and_result():
+    rec = Recorder(lambda u, b: text_stream("你好", "，请问"))
+    tokens: list[str] = []
+    history = [
+        {"role": "user", "parts": [{"text": "hi"}]},
+        {
+            "role": "model",
+            "parts": [
+                {
+                    "function_call": {"id": "c1", "name": "handoff", "args": {"reason": "x"}},
+                    "thought_signature": "YWJj",
+                }
+            ],
+        },
+        {
+            "role": "user",
+            "parts": [
+                {"function_response": {"id": "c1", "name": "handoff", "response": {"output": "ok"}}}
+            ],
+        },
+    ]
+    turn = await client_for(rec).stream_turn(
+        label="t",
+        model="gemini-3.8-flash",
+        system="SYS",
+        contents=history,
+        thinking="medium",
+        tools=[
+            {
+                "name": "handoff",
+                "description": "d",
+                "parameters_json_schema": {"type": "object", "properties": {}},
+            }
+        ],
+        on_text=tokens.append,
+    )
+    assert tokens == ["你好", "，请问"]
+    assert turn.outcome == "ok" and turn.finish_reason == "STOP"
+    assert turn.content == {
+        "role": "model",
+        "parts": [{"text": "你好，请问"}, {"text": "", "thought_signature": "c2lnLTE="}],
+    }
+    assert turn.usage["cached_content_token_count"] == 32
+
+    url, body = rec.requests[0]
+    assert url.endswith("/models/gemini-3.8-flash:streamGenerateContent?alt=sse")
+    assert body["contents"][1]["parts"][0]["thoughtSignature"] == "YWJj"
+    assert body["contents"][2]["parts"][0]["functionResponse"]["response"] == {"output": "ok"}
+    assert body["systemInstruction"]["parts"] == [{"text": "SYS"}]
+    assert body["generationConfig"]["thinkingConfig"] == {"thinking_level": "MEDIUM"}
+    assert body["toolConfig"]["functionCallingConfig"]["mode"] == "AUTO"
+    assert "temperature" not in body["generationConfig"]
+
+
+@pytest.mark.parametrize(
+    ("finish", "outcome"),
+    [("SAFETY", "blocked"), ("MAX_TOKENS", "max_tokens"), ("MISSING_THOUGHT_SIGNATURE", "error")],
+)
+async def test_finish_reason_classification(finish: str, outcome: str):
+    rec = Recorder(lambda u, b: text_stream("x", finish=finish))
+    turn = await client_for(rec).stream_turn(
+        label="t",
+        model="m",
+        system="s",
+        tools=[],
+        contents=[{"role": "user", "parts": [{"text": "q"}]}],
+        thinking="low",
+        on_text=lambda _: None,
+    )
+    assert turn.outcome == outcome
+
+
+async def test_quota_429_retries_once_on_fallback_model():
+    def respond(url: str, body: dict[str, Any]) -> httpx.Response:
+        if "gemini-3.8-flash" in url:
+            return httpx.Response(
+                429,
+                json={"error": {"code": 429, "message": "quota", "status": "RESOURCE_EXHAUSTED"}},
+            )
+        return text_stream("ok")
+
+    rec = Recorder(respond)
+    turn = await client_for(rec, fallback_model="gemini-3.5-flash-lite").stream_turn(
+        label="t",
+        model="gemini-3.8-flash",
+        system="s",
+        tools=[],
+        contents=[{"role": "user", "parts": [{"text": "q"}]}],
+        thinking="low",
+        on_text=lambda _: None,
+    )
+    assert turn.model == "gemini-3.5-flash-lite"
+    assert [u.split("/models/")[1].split(":")[0] for u, _ in rec.requests] == [
+        "gemini-3.8-flash",
+        "gemini-3.5-flash-lite",
+    ]
+
+
+async def test_quota_without_fallback_raises_quota_error():
+    rec = Recorder(
+        lambda u, b: httpx.Response(
+            429, json={"error": {"code": 429, "message": "q", "status": "RESOURCE_EXHAUSTED"}}
+        )
+    )
+    with pytest.raises(LLMError) as ei:
+        await client_for(rec).stream_turn(
+            label="t",
+            model="m",
+            system="s",
+            tools=[],
+            contents=[{"role": "user", "parts": [{"text": "q"}]}],
+            thinking="low",
+            on_text=lambda _: None,
+        )
+    assert ei.value.kind == "quota"
+
+
+async def test_server_error_and_bad_request_are_classified():
+    for status, kind in [(503, "unavailable"), (400, "bad_request")]:
+        rec = Recorder(
+            lambda u, b, s=status: httpx.Response(
+                s, json={"error": {"code": s, "message": "x", "status": "X"}}
+            )
+        )
+        with pytest.raises(LLMError) as ei:
+            await client_for(rec).generate_json(
+                label="r",
+                model="m",
+                system="s",
+                schema=RouteDecision,
+                thinking="low",
+                contents=[{"role": "user", "parts": [{"text": "q"}]}],
+            )
+        assert ei.value.kind == kind
+
+
+async def test_generate_json_uses_structured_output():
+    rec = Recorder(lambda u, b: route_json("knowledge"))
+    decision = await client_for(rec).generate_json(
+        label="r",
+        model="gemini-3.5-flash-lite",
+        system="ROUTER",
+        schema=RouteDecision,
+        thinking="low",
+        contents=[{"role": "user", "parts": [{"text": "q"}]}],
+    )
+    assert decision.agent == "knowledge"
+    body = rec.requests[0][1]
+    gen = body["generationConfig"]
+    assert gen["responseMimeType"] == "application/json"
+    schema = gen["responseJsonSchema"]
+    assert schema["properties"]["agent"]["enum"] == ["inquiry", "knowledge", "report", "general"]
+    assert "title" not in json.dumps(schema)
+
+
+async def test_missing_api_key_is_a_config_error():
+    with pytest.raises(LLMError) as ei:
+        await GeminiClient(api_key=None).generate_json(
+            label="r",
+            model="m",
+            system="s",
+            schema=RouteDecision,
+            thinking="low",
+            contents=[{"role": "user", "parts": [{"text": "q"}]}],
+        )
+    assert ei.value.kind == "config"
+
+
+# --- history contract (real graph + real SDK, mocked network) ---------------------------
+
+
+async def test_history_contract_prefix_is_byte_identical_across_turns(settings):
+    replies = iter(
+        [
+            text_stream("请问持续多久了？", signature="c2lnLUE="),
+            text_stream("建议神经内科就诊。", signature="c2lnLUI="),
+        ]
+    )
+
+    def respond(url: str, body: dict[str, Any]) -> httpx.Response:
+        if ":generateContent" in url:
+            return route_json("inquiry")
+        return next(replies)
+
+    rec = Recorder(respond)
+    graph = build_graph(client_for(rec), settings).compile(
+        checkpointer=InMemorySaver(), store=InMemoryStore()
+    )
+    await graph.ainvoke(turn_input("我头疼"), cfg(), context=ctx())
+    await graph.ainvoke(turn_input("两天了"), cfg(), context=ctx())
+
+    first, second = rec.bodies(":streamGenerateContent")
+    n = len(first["contents"])
+    # Turn 2 = turn 1 contents + turn 1 model reply (signature intact) + new user turn.
+    assert second["contents"][:n] == first["contents"]
+    assert second["contents"][n] == {
+        "role": "model",
+        "parts": [{"text": "请问持续多久了？"}, {"text": "", "thoughtSignature": "c2lnLUE="}],
+    }
+    assert second["contents"][n + 1] == {"role": "user", "parts": [{"text": "两天了"}]}
+    assert second["systemInstruction"] == first["systemInstruction"]
+    assert second["tools"] == first["tools"]
+    # The router is a separate model with its own frozen prompt.
+    routers = rec.bodies(":generateContent")
+    assert len(routers) == 2 and routers[0]["systemInstruction"] == routers[1]["systemInstruction"]

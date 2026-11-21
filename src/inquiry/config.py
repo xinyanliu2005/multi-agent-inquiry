@@ -1,0 +1,75 @@
+"""Settings loaded from the environment (and `.env`). One `Settings` instance per process."""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from typing import Literal
+
+from pydantic import SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Gemini thinking levels. `minimal` is NOT accepted by gemini-3.8-flash (400), so the
+# defaults below only use low/medium/high, which every current Flash model accepts.
+ThinkingLevel = Literal["minimal", "low", "medium", "high"]
+LLMRole = Literal["supervisor", "inquiry", "knowledge", "report", "general"]
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    # --- LLM (Gemini API) -------------------------------------------------------------
+    gemini_api_key: SecretStr | None = None
+    model_default: str = "gemini-3.8-flash"
+    # The router is a cheap classification call. Putting it on Flash-Lite also gives it a
+    # separate free-tier quota bucket (limits are per model, per project).
+    model_supervisor: str | None = "gemini-3.5-flash-lite"
+    model_inquiry: str | None = None
+    model_knowledge: str | None = None
+    model_report: str | None = None
+    model_general: str | None = None
+    # Retried once with this model when the primary returns 429 RESOURCE_EXHAUSTED.
+    # Empty string disables the fallback.
+    model_fallback: str = "gemini-3.5-flash-lite"
+
+    thinking_supervisor: ThinkingLevel = "low"
+    thinking_inquiry: ThinkingLevel = "medium"
+    thinking_knowledge: ThinkingLevel = "medium"
+    thinking_report: ThinkingLevel = "medium"
+    thinking_general: ThinkingLevel = "low"
+
+    # Thinking tokens count toward max_output_tokens on Gemini, so leave headroom.
+    llm_max_output_tokens: int = 16384
+    llm_timeout_s: float = 90.0
+    llm_retry_attempts: int = 3
+
+    # --- Database ---------------------------------------------------------------------
+    database_url: str = "postgresql://inquiry:inquiry@localhost:5432/inquiry"
+    db_pool_min_size: int = 2
+    db_pool_max_size: int = 10
+    db_pool_timeout_s: float = 10.0
+
+    # --- Locale & safety --------------------------------------------------------------
+    locale: str = "zh-CN"
+    emergency_number: str = "120"
+    crisis_hotline: str = "12356"  # 全国统一心理援助热线 (all provinces since 2025-05-01)
+
+    # --- Graph bounds -----------------------------------------------------------------
+    max_hops: int = 2
+    max_tool_rounds: int = 4
+    recursion_limit: int = 25
+
+    # --- API --------------------------------------------------------------------------
+    auth_mode: Literal["dev"] = "dev"  # Phase 6 replaces the dev header with JWT
+    dev_default_user: str = "dev-user"
+    run_lease_s: int = 180  # max time one chat turn may hold a session's run lease
+
+    def model_for(self, role: LLMRole) -> str:
+        return getattr(self, f"model_{role}") or self.model_default
+
+    def thinking_for(self, role: LLMRole) -> ThinkingLevel:
+        return getattr(self, f"thinking_{role}")
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
