@@ -20,6 +20,7 @@ class AppDeps:
     graph: Any  # CompiledStateGraph
     sessions: SessionRepo
     checkpointer: Any
+    store: Any  # AsyncPostgresStore (long-term memory)
     pool: Any
     llm: Any
     runs: set[Any]  # background turn tasks (kept referenced until done)

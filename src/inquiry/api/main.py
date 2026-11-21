@@ -17,12 +17,13 @@ from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.store.postgres.aio import AsyncPostgresStore
 
 from inquiry.api.deps import AppDeps
-from inquiry.api.routes import chat, health, sessions
+from inquiry.api.routes import chat, health, profile, sessions
 from inquiry.config import Settings, get_settings
 from inquiry.db.pool import create_pool
 from inquiry.db.sessions import PgSessionRepo
 from inquiry.graph.builder import build_graph
 from inquiry.llm.client import GeminiClient, LLMClient
+from inquiry.tools import medlineplus
 
 log = logging.getLogger(__name__)
 
@@ -46,6 +47,7 @@ def create_app(settings: Settings | None = None, llm: LLMClient | None = None) -
             graph=graph,
             sessions=PgSessionRepo(pool),
             checkpointer=checkpointer,
+            store=store,
             pool=pool,
             llm=client,
             runs=runs,
@@ -60,12 +62,14 @@ def create_app(settings: Settings | None = None, llm: LLMClient | None = None) -
             aclose = getattr(client, "aclose", None)
             if aclose:
                 await aclose()
+            await medlineplus.aclose()
             await pool.close()
 
     app = FastAPI(title="Multi-Agent Medical Inquiry Assistant", version="0.1.0", lifespan=lifespan)
     app.include_router(health.router)
     app.include_router(sessions.router)
     app.include_router(chat.router)
+    app.include_router(profile.router)
     return app
 
 

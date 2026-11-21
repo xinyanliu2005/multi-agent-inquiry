@@ -49,6 +49,7 @@ ignore = ["RUF001", "RUF002", "RUF003"]  # full-width CJK punctuation is intenti
 [tool.ruff.lint.per-file-ignores]
 # Long regex alternations and localized template strings read better unsplit.
 "src/inquiry/safety/*.py" = ["E501"]
+"tests/test_medlineplus.py" = ["E501"]  # verbatim XML fixture
 
 [tool.pyright]
 include = ["src", "tests"]

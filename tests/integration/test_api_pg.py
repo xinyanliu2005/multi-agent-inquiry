@@ -18,7 +18,7 @@ import httpx
 import psycopg
 import pytest
 
-from conftest import FakeLLM, text_turn
+from conftest import FakeLLM, call_turn, text_turn
 from inquiry.api.main import create_app
 from inquiry.config import Settings
 
@@ -195,3 +195,68 @@ async def test_many_concurrent_sessions_share_a_small_pool():
         stats = c.app.state.deps.pool.get_stats()  # type: ignore[attr-defined]
     assert all(r[-1][0] == "done" for r in results)
     assert stats["pool_max"] == 3
+
+
+async def test_consent_resume_and_profile_api_end_to_end():
+    """Save → consent prompt → chat blocked → resume → profile API → next session → forget."""
+    u = user()
+    save = {"field": "allergies", "value": "penicillin", "evidence": "I'm allergic to penicillin"}
+    llm = (
+        FakeLLM()
+        .route("inquiry")
+        .reply("inquiry", call_turn("save_patient_info", save), text_turn("Noted. How long?"))
+    )
+    hdr = {"X-User-Id": u}
+    async with running_app(llm) as c:
+        sid = (await c.post("/api/sessions", json={}, headers=hdr)).json()["id"]
+        events = await chat(c, sid, "I have a cough and I'm allergic to penicillin", u)
+        await wait_idle(c)
+        interrupts = [d for e, d in events if e == "interrupt"]
+        assert interrupts == [
+            [
+                {
+                    "type": "confirm_save",
+                    "field": "allergies",
+                    "label": "Allergies",
+                    "value": "penicillin",
+                    "agent": "inquiry",
+                    "call": "c1",
+                }
+            ]
+        ]
+        got = (await c.get(f"/api/sessions/{sid}", headers=hdr)).json()
+        assert got["pending_interrupts"][0]["field"] == "allergies"
+        assert (await c.get("/api/me/profile", headers=hdr)).json() == []  # not saved yet
+
+        # New messages are refused until the patient answers.
+        r = await c.post(f"/api/sessions/{sid}/chat", json={"text": "hello"}, headers=hdr)
+        assert r.status_code == 409
+
+        r = await c.post(f"/api/sessions/{sid}/resume", json={"approved": True}, headers=hdr)
+        assert r.status_code == 200
+        resumed = parse_sse(r.text)
+        await wait_idle(c)
+        assert "".join(d["text"] for e, d in resumed if e == "token") == "Noted. How long?"
+        assert resumed[-1][0] == "done"
+
+        profile = (await c.get("/api/me/profile", headers=hdr)).json()
+        assert [(p["field"], p["label"], p["value"], p["source"]) for p in profile] == [
+            ("allergies", "Allergies", "penicillin", "patient_confirmed")
+        ]
+        r = await c.post(f"/api/sessions/{sid}/resume", json={"approved": True}, headers=hdr)
+        assert r.status_code == 409  # nothing pending any more
+
+        # Another user can't see it.
+        assert (await c.get("/api/me/profile", headers={"X-User-Id": user()})).json() == []
+
+        # A brand-new session starts with the remembered fact.
+        llm.route("inquiry").reply("inquiry", text_turn("Welcome back."))
+        sid2 = (await c.post("/api/sessions", json={}, headers=hdr)).json()["id"]
+        await chat(c, sid2, "I have a headache", u)
+        await wait_idle(c)
+        first = llm.calls_for("inquiry")[-1]["contents"][0]["parts"][0]["text"]
+        assert first.startswith("<patient_context>") and "penicillin" in first
+
+        assert (await c.delete("/api/me/profile/allergies", headers=hdr)).status_code == 204
+        assert (await c.delete("/api/me/profile/allergies", headers=hdr)).status_code == 404
+        assert (await c.get("/api/me/profile", headers=hdr)).json() == []

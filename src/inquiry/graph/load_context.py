@@ -15,6 +15,7 @@ async def load_context(state: InquiryState, runtime: Runtime[RunContext]) -> dic
         "hops": 0,
         "tool_rounds": 0,
         "handoff_reason": None,
+        "confirmations": None,
         "last_finish": None,
         "route": None,
         "turn_input": None,

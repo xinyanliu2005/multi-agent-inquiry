@@ -85,7 +85,7 @@ async def load_context(state: InquiryState, runtime: Runtime[RunContext]) -> dic
     )
 ```
 
-**In this project:** `load_context`, `supervisor`, `emergency`, and for each specialist `{agent}` (call_model) and `{agent}_tools` (run_tools); Phase 3 adds `confirm_save`.
+**In this project:** `load_context`, `supervisor`, `emergency`, and for each specialist `{agent}` (call_model), `{agent}_tools` (run_tools), and for inquiry/report `{agent}_confirm` (consent).
 
 ### 2.3 Edges, conditional edges, and `Command` (routing)
 
@@ -224,40 +224,29 @@ items = await store.asearch(("patients", user_id, "episodes"), limit=3)
 
 **Two layers working together:** a new session has an empty checkpoint history, but `load_context` pulls the profile and recent episodes from the Store into the first user turn, so the assistant already knows the patient.
 
-### 2.9 Human-in-the-loop: `interrupt()` and `Command(resume=...)` (Phase 3)
+### 2.9 Human-in-the-loop: `interrupt()` and `Command(resume=...)`
 
-`interrupt(payload)` pauses the graph *inside a node*, checkpoints, and surfaces `payload` to the caller. The run resumes when the caller sends `Command(resume=value)`, even hours later and on a different server.
+`interrupt(payload)` pauses the graph *inside a node*, checkpoints, and surfaces `payload` to the caller. The run resumes when the caller sends `Command(resume=value)`, even hours later and on a different server. The node then **re-runs from the top**, and each `interrupt()` call returns its resume value in order. So the confirm node does nothing but ask: it records decisions, and the actual save happens later in `run_tools`.
 
 ```python
-async def confirm_save(state: InquiryState, runtime: Runtime[RunContext]) -> dict:
-    call = pending_save_call(state["messages"])  # the save_patient_info function_call part
-    approved = interrupt(
-        {"type": "confirm_save", "field": call["args"]["field"], "value": call["args"]["value"]}
-    )
-    # Everything below runs only after resume. The node re-executes from the top on resume,
-    # so nothing above the interrupt may have side effects (CLAUDE.md invariant 11).
-    if approved:
-        await runtime.store.aput(profile_ns(runtime.context.user_id), call["args"]["field"], {...})
-    response = {"output": "saved"} if approved else {"output": "user declined"}
-    return add_message(
-        {
-            "role": "user",
-            "parts": [
-                {
-                    "function_response": {
-                        "id": call["id"],
-                        "name": call["name"],
-                        "response": response,
-                    }
-                }
-            ],
-        },
-        agent=None,
-        kind="tool",
-    )
+async def confirm(state: InquiryState, runtime: Runtime[RunContext]) -> dict:
+    decisions = {}
+    for i, call in enumerate(function_calls(state["messages"][-1])):
+        tool, args = parsed(call)  # only this agent's valid, confirmation-gated calls
+        if tool is None or not tool.needs_confirmation or args is None:
+            continue
+        key = call_key(i, call)
+        if pre := await tool.precheck(args, ctx):  # read-only: "already on file"?
+            decisions[key] = pre
+            continue
+        approved = interrupt({**tool.confirm_payload(args), "agent": cfg.name, "call": key})
+        decisions[key] = "approved" if approved is True else "declined"
+    return {"confirmations": decisions}  # no side effects anywhere above (invariant 11)
 ```
 
-The API turns the interrupt into an SSE `interrupt` event, the UI shows "Remember that you're allergic to penicillin? [Yes] [No]", and `POST /resume` calls `graph.astream(Command(resume=True), config, context=...)`. Until then, `/chat` refuses new turns on that session (409).
+`{agent}_tools` then runs every call of that model turn. `save_patient_info` reads its decision from `state["confirmations"]`, writes the store only if approved, and all function responses go back in one Content (invariant 12).
+
+The API turns the interrupt into an SSE `interrupt` event, and the UI shows a consent card ("Remember this for future visits? Allergies: penicillin", **Remember** / **Don't remember**). `POST /resume {approved}` then calls `graph.astream(Command(resume=approved), config, context=...)`. Until then, `/chat` refuses new turns on that session (409).
 
 ### 2.10 Streaming
 
@@ -294,7 +283,7 @@ A patient writes: *"我这两天一直头痛，还有点发烧"* ("I've had a he
 | 3 | `inquiry` (call_model): Gemini streams follow-up questions (how high is the fever? neck stiffness? sudden or gradual?) | `messages += [model]` (signature intact) | ✓ → SSE `token`… |
 | 4 | no function calls, so `next_step` → END | none | ✓ → SSE `done` |
 
-Next turn: *"38.5度，没有脖子僵硬，对青霉素过敏"* ("38.5°C, no neck stiffness, allergic to penicillin"). The red-flag layer sees "没有脖子僵硬" as negated, so it doesn't fire. The router keeps the turn on `inquiry` (it is a follow-up answer). In Phase 3 the agent calls `save_patient_info(allergies, penicillin)`, which leads to `confirm_save`, then `interrupt`. The run pauses with a checkpoint, and the UI asks for consent. On resume the profile is written, the agent continues, and in a **new session next week**, `load_context` already includes the allergy.
+Next turn: *"38.5度，没有脖子僵硬，对青霉素过敏"* ("38.5°C, no neck stiffness, allergic to penicillin"). The red-flag layer sees "没有脖子僵硬" as negated, so it doesn't fire. The router keeps the turn on `inquiry` (it is a follow-up answer). The agent calls `save_patient_info(allergies, penicillin)`, which leads to `inquiry_confirm`, then `interrupt`. The run pauses with a checkpoint, and the UI asks for consent. On resume the profile is written, the agent continues, and in a **new session next week**, `load_context` already includes the allergy.
 
 If the server restarts between the interrupt and the user's click, nothing is lost: the resume request lands on any worker, which loads the checkpoint from Postgres and continues.
 

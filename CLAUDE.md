@@ -11,11 +11,11 @@ Project memory for Claude Code and contributors. Read it at the start of every s
 | Hub-and-spoke multi-agent (中心辐射式架构) | One supervisor routes each turn to one specialist; specialists never call each other directly |
 | Two-layer memory (双层记忆) | `AsyncPostgresSaver` (short-term, per thread) + `AsyncPostgresStore` (long-term, per user) |
 | Session management (会话管理) | App-owned `sessions` table + checkpoints: list, resume, history, fork/regenerate, delete, per-session run lease |
-| Tool calling (工具调用) | Gemini function calling: `handoff`, `save_patient_info`, `get_report`/`ask_report`, plus a MedlinePlus search tool (Phase 3) |
+| Tool calling (工具调用) | Gemini function calling: `handoff`, consent-gated `save_patient_info`, `search_medlineplus` (NIH), and `get_report`/`ask_report` (Phase 4) |
 | Document processing (文档处理) | PDF upload → bytes in Postgres → Gemini Files API (re-uploaded on demand) → schema-validated extraction → report agent |
 | Production connection pool (生产级连接池) | One `psycopg_pool.AsyncConnectionPool` per process, shared by saver, store, and app queries |
 
-**Status:** Phases 0–2 are built and tested (see [Roadmap](#roadmap--status)). Nothing has been run against the live Gemini API yet (no key in the dev environment).
+**Status:** Phases 0–3 are built and tested (see [Roadmap](#roadmap--status)). Nothing has been run against the live Gemini API yet (no key in the dev environment). UI screenshots: `docs/images/`.
 
 **Full design:** [docs/architecture.md](docs/architecture.md). **LangGraph concepts and technical value:** [docs/langgraph-walkthrough.md](docs/langgraph-walkthrough.md).
 
@@ -46,18 +46,18 @@ Versions current on PyPI on 2026-11-21. Minimums pinned in `pyproject.toml`; `uv
                                      AsyncConnectionPool ──► PostgreSQL + pgvector
 
 Graph (one run per user turn):
-  START → load_context → supervisor ─┬─► emergency ─────────────────────► END
-                                     ├─► inquiry   ⇄ inquiry_tools   (问诊)    ─┐
-                                     ├─► knowledge ⇄ knowledge_tools (医学知识) ─┤ call_model ⇄ run_tools node pairs
-                                     ├─► report    ⇄ report_tools    (报告解读) ─┤ built by one factory
-                                     └─► general   ⇄ general_tools   (通用客服) ─┘ → END   (handoff: *_tools → supervisor, max 2 hops)
+  START → load_context → supervisor ─┬─► emergency ───────────────────────────────► END
+                                     ├─► inquiry   ⇄ [inquiry_confirm →] inquiry_tools ─┐
+                                     ├─► knowledge ⇄ knowledge_tools                    ─┤ node groups built by one factory
+                                     ├─► report    ⇄ [report_confirm →]  report_tools   ─┤ ([*_confirm] = interrupt() for consent)
+                                     └─► general   ⇄ general_tools                      ─┘ → END  (handoff: *_tools → supervisor, max 2 hops)
 ```
 
 - **load_context**: resets per-turn counters and composes the turn's single user `Content`. On a thread's first turn it adds long-term memory as a tagged `<patient_context>` part.
 - **supervisor**: deterministic checks first (red flags → `emergency`; attachments → `report`; hop limit → `general`), then an LLM router with structured output `{agent, risk_level, reason}` on a fresh one-message request. A router failure falls back to `general`.
-- **inquiry**: multi-turn symptom collection, triage level, department recommendation. Tools: `handoff` (+ `save_patient_info` in Phase 3).
-- **knowledge**: medical knowledge Q&A. Tools: `handoff` (+ MedlinePlus search in Phase 3).
-- **report**: explains reports from structured extractions. Tools: `handoff` (+ `get_report`/`ask_report` in Phase 4).
+- **inquiry**: multi-turn symptom collection, triage level, department recommendation. Tools: `save_patient_info`, `handoff`.
+- **knowledge**: medical knowledge Q&A citing MedlinePlus. Tools: `search_medlineplus`, `handoff`.
+- **report**: explains reports (typed values now; uploaded PDFs in Phase 4). Tools: `save_patient_info`, `handoff` (+ `get_report`/`ask_report` in Phase 4).
 - **general**: greetings, service FAQ, off-topic, and the fallback route.
 - **emergency**: fixed localized template (911 and the 988 crisis line by default, configurable), no LLM call.
 
@@ -75,18 +75,20 @@ src/inquiry/
   graph/builder.py       # build_graph() → StateGraph (compiled in api lifespan)
   graph/studio.py        # graph for `langgraph dev`
   graph/load_context.py  graph/supervisor.py  graph/emergency.py
-  graph/agents/base.py   # AgentConfig + add_agent() factory (call_model ⇄ run_tools)
+  graph/agents/base.py   # AgentConfig + add_agent() factory (call_model, confirm, run_tools)
   graph/agents/{inquiry,knowledge,report,general}.py
-  tools/                 # Tool/ToolResult plumbing, handoff (save_patient_info, get_report: planned)
-  memory/long_term.py    # namespaces + first-turn patient context
+  tools/base.py          # Tool, ToolContext, ToolResult (needs_confirmation, precheck)
+  tools/{handoff,patient_info,medlineplus}.py
+  memory/long_term.py    # namespaces, profile read/write/delete, first-turn patient context
   prompts/*.md           # system prompts + _safety.md, loaded once at import
   safety/red_flags.py    # deterministic emergency patterns (zh + en)
   safety/templates.py    # emergency + fallback replies
   api/main.py            # FastAPI app + lifespan;  api/streaming.py (background turn → SSE)
-  api/routes/            # health, sessions, chat (documents, profile: planned)
-frontend/app.py          # Streamlit client
+  api/routes/            # health, sessions, chat (+resume), profile (documents: planned)
+frontend/app.py          # Streamlit client;  frontend/style.css (layout CSS)
+.streamlit/config.toml   # UI theme tokens (colors, fonts, toolbar)
 migrations/*.sql         # app-owned tables only
-tests/ (unit, graph, contract) tests/integration/ tests/live/   evals/
+tests/ (unit, graph, contract) tests/integration/ tests/live/   evals/   docs/images/ (UI screenshots)
 ```
 
 ## Core invariants (do not break)
@@ -101,10 +103,11 @@ tests/ (unit, graph, contract) tests/integration/ tests/live/   evals/
 8. **Untrusted content (PDF text, web results, user input) never goes into a system instruction** and never gains tool-calling authority. Treat it as tagged data.
 9. **The emergency path is deterministic first.** Red-flag regexes run before any LLM call. They handle negation ("没有胸痛") and educational framing ("胸痛的常见原因"), and never skip self-harm or poisoning. `evals/red_flags.jsonl` must hit 100% recall (enforced in `tests/test_safety.py`).
 10. **Medical scope.** No definitive diagnosis, prescribing, or dosing changes. `prompts/_safety.md` is appended to every agent prompt.
-11. **Nodes containing `interrupt()` must be idempotent before the interrupt.** Keep confirmation-gated tools in their own node.
+11. **Nodes containing `interrupt()` must be idempotent before the interrupt.** `{agent}_confirm` only runs side-effect-free prechecks and `interrupt()`s, recording decisions in `state["confirmations"]`. The gated tool then executes in `{agent}_tools` with that decision. Resume values match `interrupt()` calls by order.
 12. **A tool round returns all `function_response` parts in ONE user Content**, echoing each call's `id`. Failures return `{"error": ...}` (Gemini's convention) and are never dropped; successes return `{"output": ...}`.
-13. **Specialists are node pairs in the main graph, not compiled subgraphs.** With an append-only list and no message IDs, a subgraph node duplicates history, and a `Command.PARENT` handoff drops the subgraph's pending writes. Both were reproduced on langgraph 1.2.24.
+13. **Specialists are node groups in the main graph (`{agent}`, optional `{agent}_confirm`, `{agent}_tools`), not compiled subgraphs.** With an append-only list and no message IDs, a subgraph node duplicates history, and a `Command.PARENT` handoff drops the subgraph's pending writes. Both were reproduced on langgraph 1.2.24.
 14. **Every turn ends with a model message.** LLM errors, blocked responses, and quota exhaustion append a canned reply (`kind="fallback"`), so history keeps alternating and the outcome survives a refresh. Partial output from a blocked turn is never persisted.
+15. **Declared is not permitted.** In `TOOL_DECLARATIONS=shared` mode, every specialist declares all specialist tools (so every function call in history is declared in every request), but `run_tools` executes only the agent's own `cfg.tools` and returns an error for anything else. Each prompt names its allowed tools.
 
 ## Gemini API conventions
 
@@ -118,7 +121,7 @@ Check the current docs (ai.google.dev redirects to aistudio.google.com/docs) or 
 - Stream every agent turn, forwarding visible text via `runtime.stream_writer`. `finish_reason` handling: `STOP` → ok. `MAX_TOKENS` → keep the content. `SAFETY`/`PROHIBITED_CONTENT`/`BLOCKLIST`/`SPII`/`RECITATION` or `prompt_feedback.block_reason` → blocked, canned reply. `MALFORMED_FUNCTION_CALL`, `MISSING_THOUGHT_SIGNATURE` (a history bug), etc. → error, canned reply.
 - Errors: the SDK retries 408/5xx. A 429 is retried once on the fallback model, not in place, since daily quotas don't recover in seconds. Then map: `ClientError` 429 → quota, other `ClientError` → bad_request (logged), `ServerError` / `httpx.TransportError` → unavailable.
 - Caching is implicit (automatic) and depends on invariants 1–2. Each turn logs `cached_content_token_count`.
-- Search: Google Search grounding is "Not available" on the free tier for Gemini 3+, and the Gemini API can't filter domains (`exclude_domains` is Vertex-only).
+- Search: Google Search grounding is "Not available" on the free tier for Gemini 3+, and the Gemini API can't filter domains (`exclude_domains` is Vertex-only). We use MedlinePlus instead (§ Tools below).
 - PDFs: Files API files expire after **48 hours**. Keep bytes in Postgres, re-upload when expired, and never put `file_data` parts into shared history (they would go stale). Gemini has no document citations, so page references come from the extraction schema.
 
 ## LangGraph conventions
@@ -127,6 +130,7 @@ Check the current docs (ai.google.dev redirects to aistudio.google.com/docs) or 
 - Route with `Command(goto=..., update=...)`, declaring targets with `-> Command[Literal[...]]` or `add_node(..., destinations=...)`. A handoff is `{agent}_tools` returning `Command(goto="supervisor")` within the same graph.
 - New-turn input is `{"turn_input": {"text", "attachments"}}`. Invoke with `config={"configurable": {"thread_id": session_id}, "recursion_limit": 25}`, `context=RunContext(...)`, and `stream_mode=["custom", "updates"]`. `"messages"` mode emits nothing for direct SDK calls.
 - Bounds: `hops` ≤ 2, `tool_rounds` ≤ 4 (then tools are disabled), `recursion_limit`.
+- Consent: resume with `Command(resume=True|False)`. Several gated calls in one model turn produce one interrupt each, in order, and the model is called again only after all of them are answered.
 - History and branching: `aget_state`, `aget_state_history`. To regenerate, re-run with input `None` from the checkpoint whose `next == ("supervisor",)`. Delete with `checkpointer.adelete_thread`. Never hand-edit `checkpoints*`/`store*`.
 
 ## API conventions
@@ -134,12 +138,26 @@ Check the current docs (ai.google.dev redirects to aistudio.google.com/docs) or 
 - A chat turn runs in a background task that feeds an SSE queue, so a client disconnect doesn't cancel it. Shutdown waits up to 30 s for in-flight turns.
 - One turn per session at a time: an atomic `sessions.running_until` lease, with 409 on conflict. Chat is also refused (409) while an interrupt is pending.
 - Every session endpoint checks ownership (404 on mismatch). Dev auth is the `X-User-Id` header until Phase 6 (JWT).
-- SSE events are `start`, `route`, `token`, `replace`, `tool`, `error`, `interrupt`, `done`, plus a `: ping` heartbeat every 15 s.
+- SSE events are `start`, `route`, `token`, `replace`, `tool`, `error`, `interrupt`, `done`, plus a `: ping` heartbeat every 15 s. The `interrupt` payload is `{type: "confirm_save", field, label, value, agent, call}`.
+- `POST /api/sessions/{id}/resume {approved}` answers the pending prompt (409 if none). `GET /api/me/profile`, `DELETE /api/me/profile/{field}`, and `DELETE /api/me/profile` let a user view and forget what's remembered.
+
+## Tools
+
+- **`save_patient_info`** (inquiry, report): `{field, value, evidence}`, with `field` an enum of profile fields. It has no user id argument, and `extra="forbid"` rejects one. Its precheck skips the prompt when the same value is already on file. Saved records carry `source: "patient_confirmed"`.
+- **`search_medlineplus`** (knowledge): `GET https://wsearch.nlm.nih.gov/ws/query?db=healthTopics&term=…&retmax=3`. It parses the XML (highlight HTML stripped) and passes through only `https://medlineplus.gov/` URLs. NLM allows ≤ 85 requests/min per IP with daily updates, so we cache for 6 h and cap at 80/min per process (lower it, or share a cache, with several workers behind one IP). Failures return `{"error": ...}` telling the model to answer without sources. The prompt requires citing only returned URLs.
+- **`handoff`** (all specialists): `{reason}` → back to the supervisor.
+
+## UI conventions (Streamlit)
+
+- Theme tokens live in `.streamlit/config.toml`: white `#FFFFFF`, mist `#F2F7F4`, pine `#0B5D45` (primary), fern `#E3F1E9` (patient bubbles), sage lines `#D3E3DA`, ink `#13221C`; Source Serif 4 for headings, IBM Plex Sans for body. Layout CSS is in `frontend/style.css`. Red (`#B42318`) is reserved for emergency guidance.
+- Signature element: the pine "care desk" header, which lights the desk (specialist) handling the conversation.
+- Messages render in keyed containers (`st-key-msg-u-*` patient, `-a-*` assistant, `-e-*` emergency), not `st.chat_message`, so styling doesn't depend on Streamlit internals. No emoji in UI chrome; icons are Material (`:material/...:`).
+- `toolbarMode = "minimal"` hides Deploy and the developer menu. The dev user switcher lives in the sidebar "Developer" expander. `?c=<session id>` deep-links to a conversation.
 
 ## Data & memory
 
 - **Short-term:** checkpoints keyed by `thread_id` (= `sessions.id`).
-- **Long-term namespaces:** `("patients", user_id, "profile")` key=field → `{value, source, session_id, updated_at}`; `("patients", user_id, "reports")` key=document id → extraction + summary; `("patients", user_id, "episodes")` key=thread id → session summary.
+- **Long-term namespaces:** `("patients", user_id, "profile")` key=field → `{value, source: "patient_confirmed", evidence, session_id, updated_at}`; `("patients", user_id, "reports")` key=document id → extraction + summary; `("patients", user_id, "episodes")` key=thread id → session summary.
 - **App tables:** `sessions(id, user_id, title, status, last_agent, running_until, ...)`; `documents(id, user_id, session_id, filename, sha256, pages, content bytea, file_uri, file_expires_at, status, ...)`.
 - Deleting a session removes its checkpoints, `documents` rows (cascade), Files API files, and `episodes` entry. Deleting a user removes everything under `("patients", user_id, ...)`.
 
@@ -151,25 +169,26 @@ cp .env.example .env                            # then set GEMINI_API_KEY
 docker compose up -d db                         # Postgres 17 + pgvector
 uv run python -m inquiry.db.migrate             # app tables + saver/store .setup()  (idempotent)
 uv run uvicorn inquiry.api.main:app --reload    # API on :8000
-uv run streamlit run frontend/app.py            # UI on :8501
+uv run streamlit run frontend/app.py            # UI on :8501 (run from repo root so .streamlit/ is found)
 uv run langgraph dev                            # LangGraph Studio (uses langgraph.json)
 uv run pytest                                   # unit + graph + contract tests, no network
 uv run pytest -m integration                    # needs docker db + migrate
-uv run pytest -m live                           # real Gemini API, ~3 calls, needs key
+uv run pytest -m live                           # real Gemini API, ~8 calls, needs key
 uv run python evals/run_routing.py              # routing accuracy on the real router
 uv run ruff check . && uv run ruff format . && uv run pyright
 ```
 
 On this Mac uv was installed with `pip install --user uv`; if it's not on PATH, it lives at `~/Library/Python/3.12/bin/uv`.
 
-Env vars (see `.env.example`): `GEMINI_API_KEY`, `DATABASE_URL`, `DB_POOL_MIN_SIZE`, `DB_POOL_MAX_SIZE`, `MODEL_DEFAULT`, `MODEL_<AGENT>`, `MODEL_FALLBACK`, `THINKING_<AGENT>`, `LLM_MAX_OUTPUT_TOKENS`, `LOCALE`, `EMERGENCY_NUMBER`, `CRISIS_HOTLINE`, `DEV_DEFAULT_USER`, `API_URL` (frontend).
+Env vars (see `.env.example`): `GEMINI_API_KEY`, `DATABASE_URL`, `DB_POOL_MIN_SIZE`, `DB_POOL_MAX_SIZE`, `MODEL_DEFAULT`, `MODEL_<AGENT>`, `MODEL_FALLBACK`, `THINKING_<AGENT>`, `LLM_MAX_OUTPUT_TOKENS`, `LOCALE`, `EMERGENCY_NUMBER`, `CRISIS_HOTLINE`, `TOOL_DECLARATIONS`, `DEV_DEFAULT_USER`, `API_URL` and `EMERGENCY_NUMBER` (frontend).
 
 ## Testing
 
 - **Unit + graph:** `FakeLLM` in `tests/conftest.py` (scripted routes and turns), with graphs compiled on `InMemorySaver` + `InMemoryStore`. No network.
 - **History contract (`tests/test_gemini_client.py`):** the real graph and real google-genai SDK over an `httpx.MockTransport`. It asserts that turn 2's request carries turn 1's `contents` byte-identically (signatures included), with identical `systemInstruction` and `tools`. Gemini has no server-side "prefix mismatch → error" switch, so this test plus `tests/live/` are the guard.
-- **Integration (`-m integration`):** real Postgres. Covers the API end to end, persistence across an app restart, ownership checks, the run lease, full delete, and 20 concurrent turns on a 3-connection pool.
-- **Live (`-m live`):** checks that the real API accepts our stored history, including replay under a different system prompt (the handoff case).
+- **Phase 3 (`tests/test_memory_tools.py`, `tests/test_medlineplus.py`):** consent approve/decline, already-on-file skip, two prompts in one turn with one combined response, invalid args skip consent, forged user id rejected, memory reaching the next session, tool permissions, shared vs per-agent declarations. MedlinePlus: XML parsing, URL allow-list, caching, rate limit, error and empty results.
+- **Integration (`-m integration`):** real Postgres. Covers the API end to end, persistence across an app restart, ownership checks, the run lease, full delete, 20 concurrent turns on a 3-connection pool, and the consent → resume → profile API → next-session → forget flow.
+- **Live (`-m live`):** checks that the real API accepts our stored history, including replay under a different system prompt (the handoff case), and whether history may contain function calls the current request doesn't declare. If that last test passes, `TOOL_DECLARATIONS=per_agent` is safe.
 - **Evals:** `evals/red_flags.jsonl` (recall 100%, in CI) and `evals/routing.jsonl` + `run_routing.py` (target ≥ 95%). **Synthetic data only. Never commit real patient data.**
 
 ## Roadmap & status
@@ -177,17 +196,17 @@ Env vars (see `.env.example`): `GEMINI_API_KEY`, `DATABASE_URL`, `DB_POOL_MIN_SI
 - [x] **Phase 0: Scaffolding.** pyproject/uv, docker-compose, config, pool + lifespan, `/healthz`, migrate command, ruff/pyright/pytest, CI
 - [x] **Phase 1: Vertical slice.** AsyncPostgresSaver, SSE chat endpoint, sessions CRUD + checkpoints view, run lease, Streamlit UI
 - [x] **Phase 2: Hub-and-spoke.** Supervisor (rules + structured-output router), 4 specialists, emergency node, handoff + hop limit, routing eval set
-- [ ] **Phase 3: Tools + long-term memory.** Done: store wiring, first-turn memory read. To do: `save_patient_info` + `interrupt()` + `/resume`, profile API, MedlinePlus search tool for the knowledge agent
+- [x] **Phase 3: Tools + long-term memory.** Consent-gated `save_patient_info` (`interrupt()` + `/resume`), profile API, MedlinePlus search tool, shared tool declarations, white-and-green UI with consent card and "What I remember" panel
 - [ ] **Phase 4: Documents.** Upload endpoint, Files API with re-upload, structured extraction, `get_report`/`ask_report`, extraction evals
 - [ ] **Phase 5: Session features.** Regenerate/fork endpoint, LLM titles (titles are truncated first messages for now), episode summaries, semantic memory search
 - [ ] **Phase 6: Hardening.** Auth, rate limits, PHI-safe logging, tracing, load test, Dockerfile, live evals in CI
 
-**First steps with an API key:** `uv run pytest -m live`, then `uv run python evals/run_routing.py`. Still unverified against the real API: (a) a thread whose previous turn crashed before the model replied ends up with two consecutive user Contents; (b) from Phase 3 on, the history will contain function calls that the current agent doesn't declare. If either returns 400, see Open decision 2.
+**First steps with an API key:** `uv run pytest -m live`, then `uv run python evals/run_routing.py`. Still unverified against the real API: (a) a thread whose previous turn crashed before the model replied ends up with two consecutive user Contents; (b) from Phase 3 on, the history will contain function calls that the current agent doesn't declare. (b) is already mitigated by `TOOL_DECLARATIONS=shared`. If (a) returns 400, see Open decision 2.
 
 ## Open decisions
 
 1. **Auth provider and deployment target (Phase 6).** Login provider (for example Auth0, Clerk, Supabase Auth, Firebase Auth, or self-issued JWTs) to replace the dev `X-User-Id` header, and where to host the API, UI, and Postgres (for example Cloud Run + Cloud SQL, Render, Railway, Fly.io). Not needed until Phase 6.
-2. **Fallback if the live checks above fail:** give every specialist the same declared tool set and enforce per-agent permissions in `run_tools`, and/or merge a dangling user turn at capture time.
+2. **If consecutive user Contents return 400:** merge a dangling user turn at capture time (the shared-tool-set fallback is already implemented as the default).
 
 ## Decision log
 
@@ -205,6 +224,10 @@ Env vars (see `.env.example`): `GEMINI_API_KEY`, `DATABASE_URL`, `DB_POOL_MIN_SI
 - **2026-11-21:** Resolved earlier open questions: Streamlit for the MVP; embeddings via `gemini-embedding-001` (free tier) when semantic search lands.
 - **2026-11-21:** **English is the primary language** (`LOCALE=en-US`, emergency 911, crisis line 988), replacing the zh-CN default. Prompts and UI are English. Chinese input keeps working (bilingual red flags, replies in the patient's language), and China numbers (120 / 12356) are one `.env` change away. Reason: owner's decision, and it matches the English-only MedlinePlus source.
 - **2026-11-21:** **Knowledge search uses the NIH MedlinePlus web service** (free, no key, authoritative, English). It is a client-side function tool, so the source allow-list holds by construction. Google Search grounding stays out (paid-only, no domain filter). Cost: health-topic summaries rather than open-web results.
+- **2026-11-21:** **Consent flow:** a per-agent `{agent}_confirm` node only collects yes/no via `interrupt()` (plus a read-only "already on file" precheck), and the save happens in `run_tools` with the recorded decision. That keeps the interrupt node trivially idempotent (invariant 11) and all responses in one Content (invariant 12). While a prompt is pending, chat returns 409 and the UI disables input. Cost: one extra node per agent with gated tools.
+- **2026-11-21:** **`TOOL_DECLARATIONS=shared` by default.** Every specialist declares all specialist tools, and execution stays per-agent. Unverified Gemini behavior (undeclared function calls in history) could otherwise 400 every multi-agent session once tools are used. Cost: larger tool lists in each request, and an occasional rejected out-of-role call. Switch to `per_agent` if the live test passes.
+- **2026-11-21:** **MedlinePlus client limits:** 6 h in-process cache (NLM updates daily) and an 80/min per-process cap (NLM allows 85/min per IP). Only `medlineplus.gov` URLs pass through, and results are function-response data, never prompt text.
+- **2026-11-21:** **UI identity: white and pine green, clinical.** Source Serif 4 (medical-journal register, headings only) + IBM Plex Sans. The signature is a "care desk" header that makes routing visible. Styling hangs off keyed containers and theme tokens, not Streamlit internals. Titles are the first message truncated to 40 characters (was 20). Reason: owner asked for white and green, as professional as possible.
 - **2026-11-21:** Corrected the pool rationale. `prepare_threshold=0` prepares statements and doesn't disable them (verified in the psycopg source); it is kept to match LangGraph.
 
 ## Maintaining this file

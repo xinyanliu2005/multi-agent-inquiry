@@ -10,6 +10,8 @@ compiles it once per process with the shared saver and store (invariant 6).
 
 from __future__ import annotations
 
+from typing import Any
+
 from langgraph.graph import END, START, StateGraph
 
 from inquiry.config import Settings
@@ -27,13 +29,23 @@ from inquiry.llm.client import LLMClient
 AGENTS: tuple[AgentConfig, ...] = (INQUIRY, KNOWLEDGE, REPORT, GENERAL)
 
 
+def shared_declarations(agents: tuple[AgentConfig, ...]) -> tuple[dict[str, Any], ...]:
+    """Union of all specialists' tool declarations, first occurrence wins, stable order."""
+    seen: dict[str, dict[str, Any]] = {}
+    for cfg in agents:
+        for decl in cfg.declarations:
+            seen.setdefault(decl["name"], decl)
+    return tuple(seen.values())
+
+
 def build_graph(llm: LLMClient, settings: Settings) -> GraphBuilder:
     builder: GraphBuilder = StateGraph(InquiryState, context_schema=RunContext)
+    declared = shared_declarations(AGENTS) if settings.tool_declarations == "shared" else None
     builder.add_node("load_context", load_context)
     builder.add_node("supervisor", make_supervisor(llm, settings), destinations=DESTINATIONS)
     builder.add_node("emergency", emergency)
     for cfg in AGENTS:
-        add_agent(builder, cfg, llm, settings)
+        add_agent(builder, cfg, llm, settings, declared)
     builder.add_edge(START, "load_context")
     builder.add_edge("load_context", "supervisor")
     builder.add_edge("emergency", END)

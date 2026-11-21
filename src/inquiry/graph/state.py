@@ -10,6 +10,8 @@ if TYPE_CHECKING:
 
 AgentName = Literal["inquiry", "knowledge", "report", "general"]
 MessageKind = Literal["user", "model", "tool", "emergency", "fallback"]
+# Outcome of the patient's confirmation for a gated tool call.
+Decision = Literal["approved", "declined", "unchanged"]
 
 
 def append_only(left: list[Any] | None, right: list[Any] | Any | None) -> list[Any]:
@@ -39,6 +41,9 @@ class InquiryState(TypedDict, total=False):
     hops: int  # supervisor re-entries this turn (handoffs)
     tool_rounds: int  # tool rounds this turn
     handoff_reason: str | None
+    # Patient decisions for confirmation-gated calls in the last model turn, keyed by call
+    # key: "approved" | "declined" | "unchanged". Written by {agent}_confirm.
+    confirmations: dict[str, Decision] | None
     context_loaded: bool  # long-term memory injected into this thread?
     pending_attachments: list[str]  # document ids attached to this turn
 

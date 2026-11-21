@@ -122,13 +122,13 @@ flowchart TD
 | Agent | Responsibility | Tools | Model / thinking | Output style |
 |---|---|---|---|---|
 | **supervisor** | Classify the turn and pick one specialist, plus a risk level | none (structured output) | `gemini-3.5-flash-lite` / low | `{agent, risk_level, reason}` |
-| **inquiry** 问诊 | Collect symptoms step by step, assess urgency, recommend a department | `handoff`, `save_patient_info`* | `gemini-3.8-flash` / medium | One or two focused follow-up questions per turn, then a structured summary and department suggestion |
-| **knowledge** 医学知识 | General medical knowledge questions | `handoff`, search tool* | `gemini-3.8-flash` / medium | Plain-language answer naming authoritative sources |
-| **report** 报告解读 | Explain reports: abnormal values, what they generally mean, what to ask the doctor | `handoff`, `get_report`*, `ask_report`*, `save_patient_info`* | `gemini-3.8-flash` / medium | Walkthrough of flagged values with page references |
+| **inquiry** 问诊 | Collect symptoms step by step, assess urgency, recommend a department | `save_patient_info`, `handoff` | `gemini-3.8-flash` / medium | One or two focused follow-up questions per turn, then a structured summary and department suggestion |
+| **knowledge** 医学知识 | General medical knowledge questions | `search_medlineplus`, `handoff` | `gemini-3.8-flash` / medium | Plain-language answer citing the MedlinePlus pages it used |
+| **report** 报告解读 | Explain reports: abnormal values, what they generally mean, what to ask the doctor | `save_patient_info`, `handoff`, `get_report`*, `ask_report`* | `gemini-3.8-flash` / medium | Walkthrough of flagged values with page references |
 | **general** 通用客服 | Greetings, how to use the service, hospital FAQ, off-topic, fallback route | `handoff` | `gemini-3.8-flash` / low | Short and friendly. Steers medical questions back through handoff. |
 | **emergency** | Immediate safety response | none | n/a | Fixed, localized template (911 / nearest ER / crisis line 988 by default) |
 
-\* Phase 3–4. Model and thinking level are per-agent env settings (`MODEL_<AGENT>`, `THINKING_<AGENT>`).
+\* Phase 4. These are the tools each agent may *execute*. With `TOOL_DECLARATIONS=shared` (default) every specialist *declares* all of them (§7). Model and thinking level are per-agent env settings (`MODEL_<AGENT>`, `THINKING_<AGENT>`).
 
 ### 3.2 Routing: deterministic first, then LLM
 
@@ -150,14 +150,16 @@ A specialist that realizes the request is outside its scope calls the `handoff(r
 
 Specialists **never** call each other directly. All coordination flows through the hub, which keeps responsibilities clear and the control flow auditable.
 
-### 3.4 Specialist structure: a node pair per agent
+### 3.4 Specialist structure: a node group per agent
 
-Each specialist is added to the main graph by one factory, `add_agent(builder, AgentConfig)`, as two nodes:
+Each specialist is added to the main graph by one factory, `add_agent(builder, AgentConfig, ...)`, as two nodes, plus a third for agents with confirmation-gated tools (inquiry, report):
 
 ```mermaid
 flowchart LR
     S((supervisor)) --> CM["{agent}<br/>call_model"]
-    CM -- "function_call parts" --> RT["{agent}_tools<br/>run_tools"]
+    CM -- "function calls" --> RT["{agent}_tools<br/>run_tools"]
+    CM -- "a gated call (save_patient_info)" --> CF["{agent}_confirm<br/>interrupt()"]
+    CF --> RT
     CM -- "text only / fallback" --> E((END))
     RT -- "Command(goto={agent})" --> CM
     RT -- "handoff: Command(goto=supervisor)" --> S
@@ -166,7 +168,7 @@ flowchart LR
 - `call_model` passes history through `render_for_agent`, streams a Gemini turn, forwards visible text deltas through `runtime.stream_writer`, and appends the model `Content` (all parts as JSON dicts, signatures intact) to state. Once `max_tool_rounds` is spent, it calls with function-calling mode `NONE`.
 - `run_tools` executes every function call from the last model turn, validates args against each tool's Pydantic model, and appends **one** user `Content` containing every `function_response`, each echoing its call `id`. A failure becomes `{"error": ...}` and is never dropped.
 - Failure handling: an `LLMError`, a blocked response, or a broken turn (`MALFORMED_FUNCTION_CALL`, `MISSING_THOUGHT_SIGNATURE`…) appends a canned model reply (`kind="fallback"`) instead of raising. History stays alternating, and the user sees the outcome after a refresh. Partial output of a blocked turn is never persisted (the UI gets a `replace` event).
-- Phase 3 adds an isolated `confirm_save` node for `save_patient_info`, because `interrupt()` re-runs its whole node on resume.
+- `confirm` (only for agents with gated tools) runs each gated call's side-effect-free `precheck` and otherwise calls `interrupt()` once per gated call, recording `approved`/`declined`/`unchanged` in `state["confirmations"]`. Nothing in it writes anywhere, because the whole node re-runs on every resume (resume values match `interrupt()` calls by order). `run_tools` then executes all calls, gated ones included, using the recorded decision, so every response still goes back in one Content.
 
 **Why not compiled subgraphs?** The original design made each specialist a compiled subgraph. Two LangGraph behaviors make that incorrect with our append-only `messages` list. Both were reproduced on langgraph 1.2.24:
 
@@ -245,9 +247,13 @@ Memory is **never** templated into the system instruction. That would change the
 
 The UI never shows the context part; it renders `message_meta.text`.
 
-### 5.3 Writing memory requires consent (Phase 3)
+### 5.3 Writing memory requires consent
 
-`save_patient_info` routes to a `confirm_save` node that calls `interrupt({"type": "confirm_save", "field": ..., "value": ...})`. The UI shows a confirm/decline prompt, and the API resumes with `Command(resume=True | False)`. A decline returns a function response telling the model the user declined. The profile API lets users view and delete anything stored about them.
+1. The model calls `save_patient_info({field, value, evidence})`. The schema has no user id, and `extra="forbid"` rejects one.
+2. `{agent}_confirm` checks whether the same value is already on file (if so: `unchanged`, no prompt). Otherwise it calls `interrupt({"type": "confirm_save", "field", "label", "value", "agent", "call"})`. The run pauses and checkpoints, and the SSE stream emits `interrupt`.
+3. The UI replaces the input with a consent card ("Remember this for future visits? Allergies: penicillin", buttons **Remember** / **Don't remember**). `/chat` returns 409 until it's answered, and `GET /api/sessions/{id}` returns `pending_interrupts`, so the card survives a refresh.
+4. `POST /api/sessions/{id}/resume {approved}` resumes with `Command(resume=approved)`. `run_tools` writes `{value, source: "patient_confirmed", evidence, session_id, updated_at}` on approval, or tells the model the patient declined (and not to ask again this session).
+5. `GET /api/me/profile` lists what's remembered, and `DELETE /api/me/profile/{field}` / `DELETE /api/me/profile` forget it. The UI shows this as "What I remember" with a **Forget** button per fact.
 
 ---
 
@@ -294,8 +300,8 @@ Ownership check: every session endpoint verifies `sessions.user_id == auth user`
 | Tool | Kind | Agents | Notes | Status |
 |---|---|---|---|---|
 | `handoff` | function | all specialists | `{reason}` → back to the supervisor | ✓ |
-| `save_patient_info` | function | inquiry, report | `{field: enum[...], value, evidence}`. Consent via `interrupt()`. Namespace from `runtime.context.user_id` | Phase 3 |
-| medical search | function (client-side) | knowledge | See below | Phase 3 |
+| `save_patient_info` | function | inquiry, report | `{field: enum[...], value, evidence}`. Consent via `interrupt()` (§5.3). Namespace from `runtime.context.user_id` | ✓ |
+| `search_medlineplus` | function (client-side) | knowledge | `{query}` (English terms) → up to 3 MedlinePlus health topics `{title, url, source, summary}`. See below | ✓ |
 | `get_report` | function | report | `{document_id}` → extraction from the store, ownership-checked | Phase 4 |
 | `ask_report` | function | report | `{document_id, question}` → stateless sub-call with the PDF (re-uploaded if expired), returns text with page refs | Phase 4 |
 
@@ -306,7 +312,9 @@ All declarations use `parameters_json_schema` generated from Pydantic (titles st
 - Grounding with Google Search is listed as **"Not available" on the free tier** for Gemini 3+ models (the 5,000 free searches/month are a paid-tier allowance).
 - The Gemini API has **no domain filter**. `GoogleSearch.exclude_domains` is documented as "not supported in Gemini API" (Vertex only), and there is no allow-list at all, so results can't be restricted to authoritative medical sites.
 
-So the knowledge agent gets a **client-side search function** instead, querying authoritative sources directly so the allow-list holds by construction. **Decision: the NIH MedlinePlus web service** (free, no key, authoritative, English, which matches the product language). The tool queries MedlinePlus health topics and returns titles, URLs, and summaries for the agent to cite. Google Search grounding is not used: it is paid-only and can't be restricted to authoritative domains. Exact endpoint parameters and rate limits are confirmed against the MedlinePlus developer docs when the tool is implemented (Phase 3).
+So the knowledge agent gets a **client-side search function** instead, querying authoritative sources directly so the allow-list holds by construction. **Decision: the NIH MedlinePlus web service** (free, no key, authoritative, English, which matches the product language). The tool queries MedlinePlus health topics and returns titles, URLs, and summaries for the agent to cite. Google Search grounding is not used: it is paid-only and can't be restricted to authoritative domains. Implementation (`tools/medlineplus.py`): `GET https://wsearch.nlm.nih.gov/ws/query?db=healthTopics&term=<query>&retmax=3`. The XML is parsed with the stdlib parser (expat ≥ 2.4.1 is safe from entity-expansion attacks), the highlight HTML is stripped, and only `https://medlineplus.gov/` URLs pass through. NLM's acceptable-use policy allows at most 85 requests/minute per IP, and the index updates daily, so results are cached in-process for 6 hours and calls are capped at 80/minute per process. Failures and empty results return function responses that tell the model to answer without sources; the prompt allows citing only URLs the tool returned.
+
+**Declared vs permitted tools.** Gemini's handling of a function call in history whose function isn't declared in the current request is undocumented. In a shared history that happens constantly (the inquiry agent's `save_patient_info` call is later replayed to the knowledge agent). So by default (`TOOL_DECLARATIONS=shared`) every specialist declares the union of all specialist tools, and `run_tools` executes only the agent's own (`AgentConfig.tools`), returning `{"error": "Tool '…' is not available to you…"}` otherwise. Each prompt names its allowed tools. `tests/live` includes a check that decides whether `per_agent` is safe to switch on.
 
 ---
 
@@ -457,11 +465,11 @@ async def lifespan(app: FastAPI):
 | DELETE | `/api/sessions/{id}` | Full delete (§6) | ✓ (partial) |
 | GET | `/api/sessions/{id}/checkpoints` | History | ✓ |
 | POST | `/api/sessions/{id}/chat` | **SSE**: run one turn `{text, attachments[]}` | ✓ |
-| POST | `/api/sessions/{id}/resume` | **SSE**: answer an interrupt `{value}` | Phase 3 |
+| POST | `/api/sessions/{id}/resume` | **SSE**: answer a consent prompt `{approved}` | ✓ |
 | POST | `/api/sessions/{id}/regenerate` | **SSE**: fork from before the last answer | Phase 5 |
 | POST | `/api/documents` | Upload PDF, returns `{id, status}` | Phase 4 |
 | GET | `/api/documents/{id}` | Status + extraction | Phase 4 |
-| GET / DELETE | `/api/me/profile[/{field}]` | View and delete long-term memory | Phase 3 |
+| GET / DELETE | `/api/me/profile[/{field}]` | View and delete long-term memory | ✓ |
 | GET | `/healthz` | DB + pool stats + whether the LLM is configured | ✓ |
 
 Auth in the MVP is the dev header `X-User-Id`, mapped to `user_id` and replaced by JWT in Phase 6. `user_id` reaches the graph only through `RunContext`.
@@ -483,23 +491,34 @@ Auth in the MVP is the dev header `X-User-Id`, mapped to `user_id` and replaced 
 
 | Layer | What | How |
 |---|---|---|
-| Unit | Reducers, `render_for_agent`, `PartAccumulator`, red-flag rules, templates, tool error paths | pytest + `FakeLLM` (no network) |
-| Graph | Routing, emergency (zero LLM calls), handoff, hop limit, router fallback, tool budget, blocked/failed turns, memory injection, multi-turn persistence, stream events | Compile with `InMemorySaver` + `InMemoryStore` |
+| Unit | Reducers, `render_for_agent`, `PartAccumulator`, red-flag rules, templates, tool error paths, MedlinePlus parsing/cache/rate limit | pytest + `FakeLLM` (no network) |
+| Graph | Routing, emergency (zero LLM calls), handoff, hop limit, router fallback, tool budget, blocked/failed turns, memory injection, multi-turn persistence, stream events, consent approve/decline/unchanged, multiple prompts per turn, tool permissions, shared vs per-agent declarations | Compile with `InMemorySaver` + `InMemoryStore` |
 | Contract | Each agent's request carries the previous request's contents byte-identically, with signatures, identical system instruction and tools | Real graph + real google-genai SDK + `httpx.MockTransport` |
-| Integration | API end to end, resume after a process restart, ownership, run lease, delete, 20 concurrent turns on a 3-connection pool | docker Postgres, `-m integration` |
+| Integration | API end to end, resume after a process restart, ownership, run lease, delete, 20 concurrent turns on a 3-connection pool, consent → resume → profile → next session → forget | docker Postgres, `-m integration` |
 | Live | Real API accepts stored history, including replay under a different system prompt | `-m live`, needs a key |
 | Evals | Emergency recall (100%, 93 cases zh/en incl. negation and educational negatives), routing accuracy (≥ 95% target, 36 cases), extraction field accuracy (Phase 4), answer groundedness | `evals/` (synthetic only) |
 
 ---
 
-## 14. Roadmap
+## 14. Frontend (Streamlit)
+
+![Welcome view](images/ui-welcome.png)
+
+- **Identity:** white and pine green, clinical. Tokens in `.streamlit/config.toml` (white `#FFFFFF`, mist `#F2F7F4`, pine `#0B5D45`, fern `#E3F1E9`, sage `#D3E3DA`, ink `#13221C`; emergency red `#B42318` only for emergency guidance). Fonts: Source Serif 4 for headings (a medical-journal register) and IBM Plex Sans for body. Layout CSS is in `frontend/style.css`.
+- **Signature:** a pine "care desk" header listing the four desks. The desk handling the conversation is lit (and an Emergency chip appears for emergency turns), making the hub-and-spoke routing visible to the patient.
+- **Messages** render in keyed containers (`st-key-msg-u-*`, `-a-*`, `-e-*`) styled as a fern patient bubble, a white assistant card with a desk eyebrow, and a red-bordered emergency card. Streaming shows "Thinking…" until the first token, plus tool status lines ("Checked MedlinePlus").
+- **Consent card** replaces the input while a prompt is pending (see §5.3). **What I remember** in the sidebar lists saved facts with **Forget** buttons.
+- **Welcome view** offers three example prompts. `?c=<session id>` deep-links a conversation. The dev user switcher is under "Developer". `toolbarMode = "minimal"` hides Streamlit's Deploy/dev menu.
+- More screenshots: `docs/images/ui-consent.png`, `ui-knowledge.png`, `ui-emergency.png`, `ui-mobile.png`.
+
+## 15. Roadmap
 
 Phases and checkboxes are tracked in [CLAUDE.md](../CLAUDE.md#roadmap--status). Each phase ends with something demoable:
 
 0. **Scaffolding** ✓: `docker compose up`, `/healthz` green, CI defined
 1. **Vertical slice** ✓: chat, refresh the page, and the conversation is still there (checkpointer proven, including across an app restart)
 2. **Hub-and-spoke** ✓: the UI shows which agent answered; a red-flag message returns the emergency template instantly
-3. **Tools + memory**: the assistant asks permission to remember an allergy, and a new session knows it
+3. **Tools + memory** ✓: the assistant asks permission to remember an allergy, and a new session knows it; knowledge answers cite MedlinePlus
 4. **Documents**: upload a synthetic lab report and get abnormal values explained with page references
 5. **Sessions**: browse history, regenerate an answer (fork), delete a session completely
 6. **Hardening**: auth, rate limits, load test results for the pool, Docker image, evals in CI

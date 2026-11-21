@@ -4,11 +4,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from langgraph.runtime import Runtime
 from pydantic import BaseModel, ConfigDict, Field
 
-from inquiry.graph.state import InquiryState, RunContext
-from inquiry.tools.base import Tool, ToolResult
+from inquiry.tools.base import Tool, ToolContext, ToolResult
 
 
 class HandoffArgs(BaseModel):
@@ -18,7 +16,7 @@ class HandoffArgs(BaseModel):
     )
 
 
-async def _handoff(args: Any, state: InquiryState, runtime: Runtime[RunContext]) -> ToolResult:
+async def _handoff(args: Any, ctx: ToolContext) -> ToolResult:
     return ToolResult(output="Returned to the coordinator for re-routing.", handoff=args.reason)
 
 

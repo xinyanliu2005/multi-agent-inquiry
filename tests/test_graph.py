@@ -129,7 +129,7 @@ async def test_unknown_tool_and_bad_args_are_reported_not_dropped(graph, fake_ll
     tool_msg = state["messages"][2]
     assert len(tool_msg["parts"]) == 2  # one user Content with every response
     errs = [p["function_response"]["response"] for p in tool_msg["parts"]]
-    assert "Unknown tool" in errs[0]["error"] and "Invalid arguments" in errs[1]["error"]
+    assert "not available to you" in errs[0]["error"] and "Invalid arguments" in errs[1]["error"]
     assert state["active_agent"] == "general"
 
 

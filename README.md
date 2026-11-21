@@ -5,6 +5,8 @@
 > Not a medical device. It triages, explains, and refers; it never diagnoses or prescribes.
 > **Use synthetic data only with a free-tier Gemini key**: Google may use free-tier prompts to improve its products.
 
+![Patient Assistant: consent prompt](docs/images/ui-consent.png)
+
 ## Quickstart
 
 ```bash
@@ -15,6 +17,13 @@ uv run python -m inquiry.db.migrate
 uv run uvicorn inquiry.api.main:app --reload     # http://localhost:8000/healthz
 uv run streamlit run frontend/app.py             # http://localhost:8501
 ```
+
+Open http://localhost:8501, pick an example prompt or type your own. Things to try:
+
+- **Symptom check:** "I've had a headache and a mild fever for two days." The *Symptom check* desk lights up and asks follow-up questions.
+- **Memory with consent:** "I'm allergic to penicillin." A card asks before saving; it then appears under *What I remember*, and new conversations know it.
+- **Medical question:** "What is asthma?" The answer cites MedlinePlus.
+- **Emergency:** "My dad's face is drooping and his speech is slurred." Instant emergency guidance, no AI call.
 
 Tests: `uv run pytest` (no network), `uv run pytest -m integration` (needs the db), `uv run pytest -m live` (real Gemini API).
 

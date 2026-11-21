@@ -95,3 +95,37 @@ async def test_function_call_roundtrip_and_cross_agent_history(llm: GeminiClient
     )
     assert third.outcome == "ok", third
     print("usage turn 3:", third.usage)
+
+
+async def test_history_with_undeclared_function_call_is_accepted(llm: GeminiClient):
+    """Decides TOOL_DECLARATIONS: if this passes, "per_agent" is safe; if it 400s, keep
+    "shared". Agent A calls save_patient_info; agent B declares only handoff."""
+    from inquiry.tools.patient_info import SAVE_PATIENT_INFO
+
+    history = [user("I'm allergic to penicillin. Please remember that using your tool.")]
+    first = await llm.stream_turn(
+        label="live-save",
+        model=S.model_default,
+        system="Call save_patient_info for stable facts the user states about themselves.",
+        tools=[SAVE_PATIENT_INFO.declaration()],
+        contents=history,
+        thinking="low",
+        on_text=lambda _: None,
+    )
+    assert first.function_calls, "model did not call save_patient_info; rerun"
+    call = first.function_calls[0]
+    history.append(first.content)
+    fr = {"name": call["name"], "response": {"output": "saved"}}
+    if call.get("id"):
+        fr["id"] = call["id"]
+    history.append({"role": "user", "parts": [{"function_response": fr}]})
+    second = await llm.stream_turn(
+        label="live-undeclared",
+        model=S.model_default,
+        system=AGENT_B,
+        tools=[HANDOFF.declaration()],  # save_patient_info NOT declared here
+        contents=history,
+        thinking="low",
+        on_text=lambda _: None,
+    )
+    assert second.outcome == "ok", "keep TOOL_DECLARATIONS=shared"

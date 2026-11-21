@@ -1,0 +1,26 @@
+# Visual identity for the Streamlit client (white + pine green, clinical).
+# Layout-level CSS lives in frontend/app.py; colors and fonts come from here.
+
+[theme]
+base = "light"
+primaryColor = "#0B5D45"            # pine: actions, focus, links
+backgroundColor = "#FFFFFF"         # paper
+secondaryBackgroundColor = "#F2F7F4" # mist
+textColor = "#13221C"               # ink
+linkColor = "#0B5D45"
+borderColor = "#D3E3DA"             # sage hairline
+showWidgetBorder = true
+baseRadius = "0.6rem"
+font = "IBM Plex Sans:https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&display=swap"
+headingFont = "Source Serif 4:https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,500;8..60,600&display=swap"
+headingFontWeights = 600
+
+[theme.sidebar]
+backgroundColor = "#F2F7F4"
+secondaryBackgroundColor = "#FFFFFF"
+
+[client]
+toolbarMode = "minimal"   # no Deploy button or developer menu for patients
+
+[browser]
+gatherUsageStats = false

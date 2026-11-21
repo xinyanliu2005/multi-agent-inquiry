@@ -59,6 +59,11 @@ class Settings(BaseSettings):
     max_hops: int = 2
     max_tool_rounds: int = 4
     recursion_limit: int = 25
+    # "shared": every specialist DECLARES the union of all specialist tools (execution is
+    # still limited per agent). Guarantees every function call in the shared history is
+    # declared in every request. Switch to "per_agent" once `pytest -m live` confirms the
+    # Gemini API accepts undeclared function calls in history.
+    tool_declarations: Literal["shared", "per_agent"] = "shared"
 
     # --- API --------------------------------------------------------------------------
     auth_mode: Literal["dev"] = "dev"  # Phase 6 replaces the dev header with JWT
