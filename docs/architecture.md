@@ -1,6 +1,6 @@
 # Architecture: 智能医疗客服系统 (Multi-Agent Medical Inquiry Assistant)
 
-This document is the detailed design. [CLAUDE.md](../CLAUDE.md) is the summary and holds the rules, and [langgraph-walkthrough.md](langgraph-walkthrough.md) explains the LangGraph concepts used here. The LLM provider is **Google Gemini** (Gemini API, free tier for development). The project was originally designed for Claude, and §8 explains what changed and why.
+This document is the detailed design. [CLAUDE.md](../CLAUDE.md) is the summary and holds the rules, and [langgraph-walkthrough.md](langgraph-walkthrough.md) explains the LangGraph concepts used here. The LLM provider is **Google Gemini** (Gemini API, free tier for development). The project was originally designed for Claude, and §8 explains what changed and why. The product language is **English** (US defaults: 911, crisis line 988); Chinese input still works, because the red-flag layer is bilingual and agents reply in the patient's language.
 
 ---
 
@@ -126,7 +126,7 @@ flowchart TD
 | **knowledge** 医学知识 | General medical knowledge questions | `handoff`, search tool* | `gemini-3.8-flash` / medium | Plain-language answer naming authoritative sources |
 | **report** 报告解读 | Explain reports: abnormal values, what they generally mean, what to ask the doctor | `handoff`, `get_report`*, `ask_report`*, `save_patient_info`* | `gemini-3.8-flash` / medium | Walkthrough of flagged values with page references |
 | **general** 通用客服 | Greetings, how to use the service, hospital FAQ, off-topic, fallback route | `handoff` | `gemini-3.8-flash` / low | Short and friendly. Steers medical questions back through handoff. |
-| **emergency** | Immediate safety response | none | n/a | Fixed, localized template (120 / nearest ER / crisis line 12356) |
+| **emergency** | Immediate safety response | none | n/a | Fixed, localized template (911 / nearest ER / crisis line 988 by default) |
 
 \* Phase 3–4. Model and thinking level are per-agent env settings (`MODEL_<AGENT>`, `THINKING_<AGENT>`).
 
@@ -186,9 +186,9 @@ Node pairs keep the same factory ergonomics ("adding an agent means writing a co
 class RunContext:  # per-run, NOT checkpointed (context_schema)
     user_id: str  # from auth
     session_id: str
-    locale: str = "zh-CN"
-    emergency_number: str = "120"
-    crisis_hotline: str = "12356"
+    locale: str = "en-US"
+    emergency_number: str = "911"
+    crisis_hotline: str = "988"
 
 
 class InquiryState(TypedDict, total=False):  # checkpointed
@@ -306,7 +306,7 @@ All declarations use `parameters_json_schema` generated from Pydantic (titles st
 - Grounding with Google Search is listed as **"Not available" on the free tier** for Gemini 3+ models (the 5,000 free searches/month are a paid-tier allowance).
 - The Gemini API has **no domain filter**. `GoogleSearch.exclude_domains` is documented as "not supported in Gemini API" (Vertex only), and there is no allow-list at all, so results can't be restricted to authoritative medical sites.
 
-So the knowledge agent gets a **client-side search function** instead, querying authoritative sources directly so the allow-list holds by construction. The leading option is the NIH MedlinePlus web service: free, no key, authoritative, but English/Spanish only. A paid-tier deployment can add Google Search grounding behind `SEARCH_BACKEND`, post-filtering `grounding_metadata` citations against the allow-list (`who.int`, `nih.gov`, `medlineplus.gov`, `cdc.gov`, `mayoclinic.org`, `nhs.uk`, `msdmanuals.com`, `nhc.gov.cn`, `chinacdc.cn`). The backend choice is an open decision in CLAUDE.md.
+So the knowledge agent gets a **client-side search function** instead, querying authoritative sources directly so the allow-list holds by construction. **Decision: the NIH MedlinePlus web service** (free, no key, authoritative, English, which matches the product language). The tool queries MedlinePlus health topics and returns titles, URLs, and summaries for the agent to cite. Google Search grounding is not used: it is paid-only and can't be restricted to authoritative domains. Exact endpoint parameters and rate limits are confirmed against the MedlinePlus developer docs when the tool is implemented (Phase 3).
 
 ---
 
@@ -471,7 +471,7 @@ Auth in the MVP is the dev header `X-User-Id`, mapped to `user_id` and replaced 
 ## 12. Safety, privacy, and security
 
 - **Clinical scope rules** (`prompts/_safety.md`) are appended to every agent prompt: no definitive diagnosis, no prescribing or dosing changes, always recommend professional care for anything concerning, don't invent sources, and reply in the patient's language. The UI shows a persistent disclaimer.
-- **Emergency handling:** deterministic red flags (§3.2), then the LLM risk level, then a template response with no model latency. Self-harm gets a supportive template with the crisis line (全国心理援助热线 12356, available in all provinces since 2025-05-01; configurable, e.g. 988 in the US). The red-flag eval set requires 100% recall and runs in CI.
+- **Emergency handling:** deterministic red flags (§3.2), then the LLM risk level, then a template response with no model latency. Self-harm gets a supportive template with the crisis line (988 Suicide & Crisis Lifeline by default; for mainland China set `CRISIS_HOTLINE=12356`, the national line available in all provinces since 2025-05-01). The red-flag eval set requires 100% recall and runs in CI.
 - **Prompt injection:** web pages and PDFs are untrusted. They never land in system instructions, patient context is tagged as data, tools with side effects validate inputs and scope by `RunContext.user_id`, and memory writes need user consent.
 - **Gemini free-tier data use:** on the free tier, Google may use prompts and responses to improve its products, and human reviewers may read them. Free-tier keys are therefore for **synthetic data only**. Any deployment that touches real patient data needs a billing-enabled (paid) project, whose data is not used for product improvement, or Vertex AI, plus a HIPAA/PIPL data-processing review.
 - **PHI handling:** encrypt at rest (managed Postgres), keep PHI out of logs (the LLM client logs model, finish reason, and token counts, never content), and leave tracing off or masked by default. PDF bytes and Files API files are deleted with the session.

@@ -39,7 +39,7 @@ async def test_routes_to_specialist_and_streams_reply(graph, fake_llm: FakeLLM):
 
 
 async def test_emergency_is_deterministic_and_makes_no_llm_call(graph, fake_llm: FakeLLM):
-    state = await run(graph, "我突然胸口剧痛，还一直出冷汗")
+    state = await run(graph, "I have crushing chest pain and I'm sweating")
     assert fake_llm.calls == []
     assert state["route"] == {
         "agent": "emergency",
@@ -48,13 +48,21 @@ async def test_emergency_is_deterministic_and_makes_no_llm_call(graph, fake_llm:
         "category": "cardiac",
     }
     reply = render_for_ui(state["messages"], state["message_meta"])[-1]
-    assert reply["agent"] == "emergency" and "120" in reply["text"]
+    assert reply["agent"] == "emergency"
+    assert "Call 911 now" in reply["text"]  # English default (en-US, 911)
 
 
 async def test_self_harm_template_includes_crisis_line(graph, fake_llm: FakeLLM):
-    state = await run(graph, "我不想活了")
+    state = await run(graph, "I want to kill myself")
     reply = render_for_ui(state["messages"], state["message_meta"])[-1]
-    assert "12356" in reply["text"] and fake_llm.calls == []
+    assert "988" in reply["text"] and fake_llm.calls == []
+
+
+async def test_chinese_input_still_gets_chinese_emergency_template(graph, fake_llm: FakeLLM):
+    state = await run(graph, "我突然胸口剧痛，还一直出冷汗")
+    reply = render_for_ui(state["messages"], state["message_meta"])[-1]
+    assert "急诊" in reply["text"] and "911" in reply["text"]  # numbers come from config
+    assert fake_llm.calls == []
 
 
 async def test_llm_risk_emergency_routes_to_emergency(graph, fake_llm: FakeLLM):

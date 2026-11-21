@@ -56,9 +56,9 @@ class InquiryState(TypedDict, total=False):
 class RunContext:  # per-run context, NOT stored in checkpoints
     user_id: str
     session_id: str
-    locale: str = "zh-CN"
-    emergency_number: str = "120"
-    crisis_hotline: str = "12356"
+    locale: str = "en-US"
+    emergency_number: str = "911"
+    crisis_hotline: str = "988"
 ```
 
 **In this project:** `messages` is the conversation every agent shares, in Gemini's own wire format (`{"role": "user" | "model", "parts": [...]}`). Because the reducer can only append, no node can accidentally rewrite history. That matters for Gemini's thought signatures and for implicit caching ([architecture §8.2](architecture.md#82-the-key-design-problem-one-shared-history-across-agents)). `message_meta` runs in parallel, because the API rejects unknown keys on a `Content`.
@@ -177,7 +177,7 @@ Some data belongs to the *request*, not the conversation: who the authenticated 
 async for mode, chunk in graph.astream(
     {"turn_input": {"text": text, "attachments": attachment_ids}},
     config={"configurable": {"thread_id": session_id}, "recursion_limit": 25},
-    context=RunContext(user_id=current_user, session_id=session_id, locale="zh-CN"),
+    context=RunContext(user_id=current_user, session_id=session_id, locale="en-US"),
     stream_mode=["custom", "updates"],
 ):
     ...

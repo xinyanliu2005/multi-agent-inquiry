@@ -49,9 +49,11 @@ class Settings(BaseSettings):
     db_pool_timeout_s: float = 10.0
 
     # --- Locale & safety --------------------------------------------------------------
-    locale: str = "zh-CN"
-    emergency_number: str = "120"
-    crisis_hotline: str = "12356"  # 全国统一心理援助热线 (all provinces since 2025-05-01)
+    # English (US) by default. For mainland China use LOCALE=zh-CN, EMERGENCY_NUMBER=120,
+    # CRISIS_HOTLINE=12356 (全国统一心理援助热线, all provinces since 2025-05-01).
+    locale: str = "en-US"
+    emergency_number: str = "911"
+    crisis_hotline: str = "988"  # 988 Suicide & Crisis Lifeline (US)
 
     # --- Graph bounds -----------------------------------------------------------------
     max_hops: int = 2

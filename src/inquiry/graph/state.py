@@ -50,9 +50,9 @@ class RunContext:
 
     user_id: str
     session_id: str
-    locale: str = "zh-CN"
-    emergency_number: str = "120"
-    crisis_hotline: str = "12356"
+    locale: str = "en-US"
+    emergency_number: str = "911"
+    crisis_hotline: str = "988"
 
 
 type GraphBuilder = StateGraph[InquiryState, RunContext, InquiryState, InquiryState]

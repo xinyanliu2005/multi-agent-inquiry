@@ -14,20 +14,20 @@ import httpx
 import streamlit as st
 
 API_URL = os.environ.get("API_URL", "http://localhost:8000").rstrip("/")
+EMERGENCY_NUMBER = os.environ.get("EMERGENCY_NUMBER", "911")
 AGENT_LABELS = {
-    "inquiry": "🩺 问诊 Inquiry",
-    "knowledge": "📚 医学知识 Knowledge",
-    "report": "📄 报告解读 Report",
-    "general": "💬 通用客服 General",
-    "emergency": "🚨 紧急 Emergency",
+    "inquiry": "🩺 Symptom check",
+    "knowledge": "📚 Medical knowledge",
+    "report": "📄 Report explanation",
+    "general": "💬 General help",
+    "emergency": "🚨 Emergency",
 }
 DISCLAIMER = (
-    "本服务由 AI 提供，仅供健康咨询参考，不能替代医生诊断。紧急情况请立即拨打 120。  \n"
-    "AI assistant for information only — not a diagnosis. In an emergency call your local "
-    "emergency number."
+    "This AI assistant provides general health information only. It does not diagnose and "
+    f"is not a substitute for a doctor. In an emergency, call {EMERGENCY_NUMBER}."
 )
 
-st.set_page_config(page_title="智能医疗客服", page_icon="🩺", layout="centered")
+st.set_page_config(page_title="Medical Inquiry Assistant", page_icon="🩺", layout="centered")
 
 
 def api(method: str, path: str, **kw: Any) -> httpx.Response:
@@ -75,9 +75,9 @@ if "session_id" not in st.session_state:
     st.session_state.session_id = None
 
 with st.sidebar:
-    st.header("会话 Sessions")
+    st.header("Sessions")
     st.session_state.user_id = st.text_input("User ID (dev)", st.session_state.user_id)
-    if st.button("➕ 新建会话 New session", use_container_width=True):
+    if st.button("➕ New session", use_container_width=True):
         st.session_state.session_id = api("POST", "/api/sessions", json={}).json()["id"]
         st.rerun()
     try:
@@ -86,23 +86,23 @@ with st.sidebar:
         st.error(f"API unreachable at {API_URL}: {e}")
         st.stop()
     for s in sessions:
-        label = s["title"] or "新会话 (untitled)"
+        label = s["title"] or "Untitled session"
         is_current = s["id"] == st.session_state.session_id
         if st.button(("▶ " if is_current else "") + label, key=s["id"], use_container_width=True):
             st.session_state.session_id = s["id"]
             st.rerun()
-    if st.session_state.session_id and st.button("🗑 删除当前会话 Delete", type="secondary"):
+    if st.session_state.session_id and st.button("🗑 Delete this session", type="secondary"):
         api("DELETE", f"/api/sessions/{st.session_state.session_id}")
         st.session_state.session_id = None
         st.rerun()
 
 # --- main: conversation -----------------------------------------------------------------
 
-st.title("🩺 智能医疗客服")
+st.title("🩺 Medical Inquiry Assistant")
 st.info(DISCLAIMER)
 
 if not st.session_state.session_id:
-    st.write("在左侧新建或选择一个会话。Create or pick a session on the left.")
+    st.write("Create or pick a session on the left.")
     st.stop()
 
 sid = st.session_state.session_id
@@ -116,13 +116,13 @@ for m in resp.json()["messages"]:
             agent_caption(m.get("agent"))
         st.markdown(m["text"])
 
-if prompt := st.chat_input("描述您的症状或问题… Describe your symptoms or question"):
+if prompt := st.chat_input("Describe your symptoms or ask a question…"):
     with st.chat_message("user"):
         st.markdown(prompt)
     with st.chat_message("assistant"):
         caption = st.empty()
         body = st.empty()
-        body.markdown("_思考中… thinking…_")
+        body.markdown("_Thinking…_")
         text = ""
         for event, data in sse_events(prompt, sid):
             if event == "route":

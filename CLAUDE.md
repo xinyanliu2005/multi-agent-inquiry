@@ -4,14 +4,14 @@ Project memory for Claude Code and contributors. Read it at the start of every s
 
 ## What this is
 
-**智能医疗客服系统 / Multi-Agent Medical Inquiry Assistant**, a production-grade LangGraph application on the **Gemini API**. Patients describe symptoms, ask medical questions, upload lab or exam reports (PDF), and get help from a team of specialist agents coordinated by a supervisor. Conversations persist across sessions, and the system remembers patient facts (with consent) between sessions.
+**Multi-Agent Medical Inquiry Assistant** (智能医疗客服系统), a production-grade LangGraph application on the **Gemini API**. The product is in **English** (US defaults); Chinese input still works because red flags are bilingual and agents reply in the patient's language. Patients describe symptoms, ask medical questions, upload lab or exam reports (PDF), and get help from a team of specialist agents coordinated by a supervisor. Conversations persist across sessions, and the system remembers patient facts (with consent) between sessions.
 
 | Capability | Implementation |
 |---|---|
 | Hub-and-spoke multi-agent (中心辐射式架构) | One supervisor routes each turn to one specialist; specialists never call each other directly |
 | Two-layer memory (双层记忆) | `AsyncPostgresSaver` (short-term, per thread) + `AsyncPostgresStore` (long-term, per user) |
 | Session management (会话管理) | App-owned `sessions` table + checkpoints: list, resume, history, fork/regenerate, delete, per-session run lease |
-| Tool calling (工具调用) | Gemini function calling: `handoff`, `save_patient_info`, `get_report`/`ask_report`, plus a medical search tool (see Decision log) |
+| Tool calling (工具调用) | Gemini function calling: `handoff`, `save_patient_info`, `get_report`/`ask_report`, plus a MedlinePlus search tool (Phase 3) |
 | Document processing (文档处理) | PDF upload → bytes in Postgres → Gemini Files API (re-uploaded on demand) → schema-validated extraction → report agent |
 | Production connection pool (生产级连接池) | One `psycopg_pool.AsyncConnectionPool` per process, shared by saver, store, and app queries |
 
@@ -56,10 +56,10 @@ Graph (one run per user turn):
 - **load_context**: resets per-turn counters and composes the turn's single user `Content`. On a thread's first turn it adds long-term memory as a tagged `<patient_context>` part.
 - **supervisor**: deterministic checks first (red flags → `emergency`; attachments → `report`; hop limit → `general`), then an LLM router with structured output `{agent, risk_level, reason}` on a fresh one-message request. A router failure falls back to `general`.
 - **inquiry**: multi-turn symptom collection, triage level, department recommendation. Tools: `handoff` (+ `save_patient_info` in Phase 3).
-- **knowledge**: medical knowledge Q&A. Tools: `handoff` (+ search in Phase 3).
+- **knowledge**: medical knowledge Q&A. Tools: `handoff` (+ MedlinePlus search in Phase 3).
 - **report**: explains reports from structured extractions. Tools: `handoff` (+ `get_report`/`ask_report` in Phase 4).
 - **general**: greetings, service FAQ, off-topic, and the fallback route.
-- **emergency**: fixed localized template (120, crisis line 12356), no LLM call.
+- **emergency**: fixed localized template (911 and the 988 crisis line by default, configurable), no LLM call.
 
 ## Repository layout
 
@@ -177,18 +177,17 @@ Env vars (see `.env.example`): `GEMINI_API_KEY`, `DATABASE_URL`, `DB_POOL_MIN_SI
 - [x] **Phase 0: Scaffolding.** pyproject/uv, docker-compose, config, pool + lifespan, `/healthz`, migrate command, ruff/pyright/pytest, CI
 - [x] **Phase 1: Vertical slice.** AsyncPostgresSaver, SSE chat endpoint, sessions CRUD + checkpoints view, run lease, Streamlit UI
 - [x] **Phase 2: Hub-and-spoke.** Supervisor (rules + structured-output router), 4 specialists, emergency node, handoff + hop limit, routing eval set
-- [ ] **Phase 3: Tools + long-term memory.** Done: store wiring, first-turn memory read. To do: `save_patient_info` + `interrupt()` + `/resume`, profile API, knowledge search tool
+- [ ] **Phase 3: Tools + long-term memory.** Done: store wiring, first-turn memory read. To do: `save_patient_info` + `interrupt()` + `/resume`, profile API, MedlinePlus search tool for the knowledge agent
 - [ ] **Phase 4: Documents.** Upload endpoint, Files API with re-upload, structured extraction, `get_report`/`ask_report`, extraction evals
 - [ ] **Phase 5: Session features.** Regenerate/fork endpoint, LLM titles (titles are truncated first messages for now), episode summaries, semantic memory search
 - [ ] **Phase 6: Hardening.** Auth, rate limits, PHI-safe logging, tracing, load test, Dockerfile, live evals in CI
 
-**First steps with an API key:** `uv run pytest -m live`, then `uv run python evals/run_routing.py`. Still unverified against the real API: (a) a thread whose previous turn crashed before the model replied ends up with two consecutive user Contents; (b) from Phase 3 on, the history will contain function calls that the current agent doesn't declare. If either returns 400, see Open decision 3.
+**First steps with an API key:** `uv run pytest -m live`, then `uv run python evals/run_routing.py`. Still unverified against the real API: (a) a thread whose previous turn crashed before the model replied ends up with two consecutive user Contents; (b) from Phase 3 on, the history will contain function calls that the current agent doesn't declare. If either returns 400, see Open decision 2.
 
 ## Open decisions
 
-1. **Knowledge search backend (Phase 3).** Option one is the MedlinePlus web service: free, NIH, authoritative, but English/Spanish only. Option two is Google Search grounding: paid tier, unrestricted, citations post-filtered to the allow-list. Leaning toward both behind `SEARCH_BACKEND`, defaulting to MedlinePlus.
-2. **Auth provider and deployment target (Phase 6).**
-3. **Fallback if the live checks above fail:** give every specialist the same declared tool set and enforce per-agent permissions in `run_tools`, and/or merge a dangling user turn at capture time.
+1. **Auth provider and deployment target (Phase 6).** Login provider (for example Auth0, Clerk, Supabase Auth, Firebase Auth, or self-issued JWTs) to replace the dev `X-User-Id` header, and where to host the API, UI, and Postgres (for example Cloud Run + Cloud SQL, Render, Railway, Fly.io). Not needed until Phase 6.
+2. **Fallback if the live checks above fail:** give every specialist the same declared tool set and enforce per-agent permissions in `run_tools`, and/or merge a dangling user turn at capture time.
 
 ## Decision log
 
@@ -202,8 +201,10 @@ Env vars (see `.env.example`): `GEMINI_API_KEY`, `DATABASE_URL`, `DB_POOL_MIN_SI
 - **2026-11-21:** Turns run as background tasks with a Postgres run lease, so a disconnect or double-submit can't leave a half-written or interleaved thread.
 - **2026-11-21:** Red flags use clause-scoped negation and an educational-framing exemption for physical categories only. Otherwise every "没有胸痛" answer to a screening question would hijack the chat. Cost: some regex complexity, covered by 93 eval cases.
 - **2026-11-21:** PDFs never enter shared history, because Files API files expire after 48 h. Bytes live in Postgres, and `ask_report` runs as a stateless sub-call that re-uploads on demand. Cost: no direct "look at the PDF" in the main loop, and page references come from the extraction.
-- **2026-11-21:** Knowledge search becomes a client-side tool against authoritative sources (Google Search is paid-only and unfilterable). The backend choice is Open decision 1.
-- **2026-11-21:** Resolved earlier open questions: Streamlit for the MVP; zh-CN default (replies follow the user's language, emergency 120, crisis line 12356); embeddings via `gemini-embedding-001` (free tier) when semantic search lands.
+- **2026-11-21:** Knowledge search becomes a client-side tool against authoritative sources (Google Search is paid-only and unfilterable).
+- **2026-11-21:** Resolved earlier open questions: Streamlit for the MVP; embeddings via `gemini-embedding-001` (free tier) when semantic search lands.
+- **2026-11-21:** **English is the primary language** (`LOCALE=en-US`, emergency 911, crisis line 988), replacing the zh-CN default. Prompts and UI are English. Chinese input keeps working (bilingual red flags, replies in the patient's language), and China numbers (120 / 12356) are one `.env` change away. Reason: owner's decision, and it matches the English-only MedlinePlus source.
+- **2026-11-21:** **Knowledge search uses the NIH MedlinePlus web service** (free, no key, authoritative, English). It is a client-side function tool, so the source allow-list holds by construction. Google Search grounding stays out (paid-only, no domain filter). Cost: health-topic summaries rather than open-web results.
 - **2026-11-21:** Corrected the pool rationale. `prepare_threshold=0` prepares statements and doesn't disable them (verified in the psycopg source); it is kept to match LangGraph.
 
 ## Maintaining this file

@@ -1,6 +1,6 @@
 # multi-agent-inquiry
 
-**智能医疗客服系统 / Multi-Agent Medical Inquiry Assistant**: a LangGraph hub-and-spoke system where a supervisor routes each patient message to one specialist (symptom inquiry 问诊, medical knowledge 医学知识, report interpretation 报告解读, general service 通用客服). A deterministic safety layer short-circuits emergencies. It runs on the **Gemini API** (free tier), FastAPI + SSE, PostgreSQL checkpoints and long-term memory, and a Streamlit UI.
+**Multi-Agent Medical Inquiry Assistant**: a LangGraph hub-and-spoke system where a supervisor routes each patient message to one specialist (symptom inquiry, medical knowledge, report interpretation, general service). English by default; Chinese input also works. A deterministic safety layer short-circuits emergencies. It runs on the **Gemini API** (free tier), FastAPI + SSE, PostgreSQL checkpoints and long-term memory, and a Streamlit UI.
 
 > Not a medical device. It triages, explains, and refers; it never diagnoses or prescribes.
 > **Use synthetic data only with a free-tier Gemini key**: Google may use free-tier prompts to improve its products.
