@@ -28,10 +28,12 @@ class Settings(BaseSettings):
     model_report: str | None = None
     model_general: str | None = None
     model_extraction: str | None = None  # report PDF → structured data
-    # Used once when the primary is out of quota (429), overloaded (5xx) or times out,
-    # as long as nothing has been streamed to the patient yet.
+    # Fallback chain, comma-separated, tried in order after the agent's own model on 429,
+    # 5xx, timeouts, or an empty/malformed answer, as long as nothing has been streamed
+    # to the patient yet. Each free-tier model has its own quota and its own outages, so
+    # two light models on separate buckets keep turns alive when one is down.
     # Empty string disables the fallback.
-    model_fallback: str = "gemini-3.5-flash-lite"
+    model_fallback: str = "gemini-3.5-flash-lite,gemini-3.1-flash-lite"
 
     thinking_supervisor: ThinkingLevel = "low"
     thinking_inquiry: ThinkingLevel = "medium"
@@ -83,6 +85,10 @@ class Settings(BaseSettings):
 
     def model_for(self, role: LLMRole) -> str:
         return getattr(self, f"model_{role}") or self.model_default
+
+    @property
+    def fallback_models(self) -> tuple[str, ...]:
+        return tuple(m.strip() for m in self.model_fallback.split(",") if m.strip())
 
     def thinking_for(self, role: LLMRole) -> ThinkingLevel:
         return getattr(self, f"thinking_{role}")

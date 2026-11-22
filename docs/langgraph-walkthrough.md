@@ -107,8 +107,8 @@ async def supervisor(state: InquiryState, runtime: Runtime[RunContext]) -> Comma
         decision = await llm.generate_json(
             label="supervisor", schema=RouteDecision, contents=router_input(state), ...
         )
-    except LLMError:
-        return go("general", reason="router_unavailable")
+    except LLMError:  # mid-conversation: stay with the specialist; else the front desk
+        return router_down("router_unavailable")
     return go("emergency" if decision.risk_level == "emergency" else decision.agent, ...)
 ```
 

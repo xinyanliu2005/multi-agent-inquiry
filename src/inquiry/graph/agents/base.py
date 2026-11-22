@@ -116,14 +116,18 @@ def add_agent(
         if cfg.must_start_with and not over_budget and not acted_this_turn(state, cfg.name):
             tool_mode, allowed = "ANY", cfg.must_start_with
 
-        def canned(kind: str, event: str) -> dict[str, Any]:
+        def canned(kind: str, event: str, detail: str) -> dict[str, Any]:
             text = templates.fallback(
                 kind, user_text, emergency_number=runtime.context.emergency_number
             )
             writer({"type": event, "agent": cfg.name, "text": text, "kind": kind})
-            return add_message(
+            update = add_message(
                 {"role": "model", "parts": [{"text": text}]}, agent=cfg.name, kind="fallback"
-            ) | {"last_finish": "done", "active_agent": cfg.name}
+            )
+            # Why the turn failed, kept beside the message (never sent to the model) so a
+            # failure can be diagnosed from the checkpoint after the server log is gone.
+            update["message_meta"][0]["error"] = f"{kind}: {detail}"[:300]
+            return update | {"last_finish": "done", "active_agent": cfg.name}
 
         try:
             turn = await llm.stream_turn(
@@ -138,18 +142,22 @@ def add_agent(
                 on_text=lambda t: writer({"type": "token", "agent": cfg.name, "text": t}),
             )
         except LLMError as e:
-            log.warning("agent=%s llm error kind=%s", cfg.name, e.kind)
-            return canned(e.kind, "error")
-        except Exception:
+            log.warning("agent=%s llm error kind=%s detail=%s", cfg.name, e.kind, e.detail)
+            return canned(e.kind, "error", e.detail)
+        except Exception as e:
             # Last resort: every turn must still end with a model message (invariant 14).
             log.exception("agent=%s unexpected LLM failure", cfg.name)
-            return canned("unavailable", "error")
+            return canned("unavailable", "error", f"unexpected {type(e).__name__}")
 
         if turn.outcome in ("blocked", "error"):
             # Partial output (if any) is discarded, never persisted; the UI is told to
             # replace what it streamed.
             log.warning("agent=%s outcome=%s finish=%s", cfg.name, turn.outcome, turn.finish_reason)
-            return canned("blocked" if turn.outcome == "blocked" else "unavailable", "replace")
+            return canned(
+                "blocked" if turn.outcome == "blocked" else "unavailable",
+                "replace",
+                f"{turn.model}: {turn.outcome} {turn.finish_reason}",
+            )
 
         finish: str = "done"
         if turn.function_calls:

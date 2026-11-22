@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from langgraph.runtime import Runtime
 from langgraph.types import Command
@@ -20,6 +20,7 @@ log = logging.getLogger(__name__)
 
 Destination = Literal["emergency", "inquiry", "knowledge", "report", "general"]
 DESTINATIONS: tuple[str, ...] = ("emergency", "inquiry", "knowledge", "report", "general")
+SPECIALISTS: tuple[str, ...] = ("inquiry", "knowledge", "report", "general")
 
 ROUTER_PROMPT = prompts.load("supervisor", with_safety=False)
 
@@ -66,6 +67,15 @@ def make_supervisor(llm: LLMClient, settings: Settings):
             if state.get("pending_attachments"):
                 return go("report", risk_level="unknown", reason="attachment")
 
+        def router_down(reason: str) -> Command[Destination]:
+            """Without a router, a patient mid-conversation (e.g. answering the Care
+            Navigator's questions) stays with the specialist they were talking to; a new
+            conversation or a handoff goes to the front desk."""
+            prev = state.get("active_agent")
+            if hops == 0 and prev in SPECIALISTS:
+                return go(cast(Destination, prev), risk_level="unknown", reason=reason)
+            return go("general", risk_level="unknown", reason=reason)
+
         # 3. Loop guard: too many handoffs this turn.
         if hops >= settings.max_hops:
             return go("general", risk_level="unknown", reason="hop_limit")
@@ -81,11 +91,11 @@ def make_supervisor(llm: LLMClient, settings: Settings):
                 thinking=settings.thinking_for("supervisor"),
             )
         except LLMError as e:
-            log.warning("router unavailable (%s); falling back to general", e.kind)
-            return go("general", risk_level="unknown", reason=f"router_unavailable:{e.kind}")
+            log.warning("router unavailable kind=%s detail=%s", e.kind, e.detail)
+            return router_down(f"router_unavailable:{e.kind}")
         except Exception:
-            log.exception("router crashed; falling back to general")
-            return go("general", risk_level="unknown", reason="router_unavailable:error")
+            log.exception("router crashed")
+            return router_down("router_unavailable:error")
 
         if decision.risk_level == "emergency":
             return go(

@@ -149,12 +149,31 @@ async def test_router_failure_falls_back_to_general(graph, fake_llm: FakeLLM):
     assert state["route"]["reason"] == "router_unavailable:quota"
 
 
+async def test_router_failure_mid_conversation_stays_with_the_specialist(graph, fake_llm: FakeLLM):
+    """Seen live (2026-11-22): the router failed while the patient was answering the Care
+    Navigator's questions; the Front Desk got the answer and had to hand it back."""
+    fake_llm.route("inquiry").reply("inquiry", text_turn("How long have you had it?"))
+    await run(graph, "I cough every day")
+    fake_llm.routes.append(LLMError("unavailable", "503"))
+    fake_llm.reply("inquiry", text_turn("Thanks. Any fever?"))
+    state = await run(graph, "Two weeks")
+    assert state["route"] == {
+        "agent": "inquiry",
+        "risk_level": "unknown",
+        "reason": "router_unavailable:unavailable",
+    }
+    assert fake_llm.calls_for("general") == []
+
+
 async def test_specialist_failure_appends_fallback_message(graph, fake_llm: FakeLLM):
     fake_llm.route("inquiry").reply("inquiry", LLMError("unavailable", "503"))
     state = await run(graph, "头疼")
     last = render_for_ui(state["messages"], state["message_meta"])[-1]
     assert last["kind"] == "fallback" and "暂时不可用" in last["text"]
     assert_parallel(state)
+    # The cause is kept beside the message for diagnosis, never sent to the model.
+    assert state["message_meta"][-1]["error"] == "unavailable: 503"
+    assert "error" not in last
 
 
 async def test_blocked_turn_is_replaced_not_persisted(graph, fake_llm: FakeLLM):

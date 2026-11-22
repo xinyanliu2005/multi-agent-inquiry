@@ -66,9 +66,20 @@ _ERRORS = {
 }
 
 
-OVERLOAD_COOLDOWN_S = 600.0  # skip a model this long after a 5xx/timeout
+OVERLOAD_COOLDOWN_S = 600.0  # move a model to the back of the chain this long after a 5xx/timeout
 STREAM_TOTAL_S = 180.0  # hard cap on one streamed turn
 QUOTA_COOLDOWN_S = 600.0  # ... and this long after a 429
+FALLBACK_BUDGET_S = 75.0  # don't start another model in the chain after this much waiting
+
+
+class _RetryableResult(Exception):
+    """A usable but failed result (empty or malformed turn): try the next model in the
+    chain, and return this result only if every model fails."""
+
+    def __init__(self, result: object, reason: str) -> None:
+        super().__init__(reason)
+        self.result = result
+        self.reason = reason
 
 
 class LLMError(Exception):
@@ -249,8 +260,8 @@ class GeminiClient:
 
     - One SDK client per process (created lazily so the app can boot without a key).
     - SDK-level retries for 408/500/502/504. Quota (429), overload (503) and timeouts are
-      not retried on the same model: the call is retried once on `fallback_model`, as long
-      as no text has been streamed yet.
+      not retried on the same model: the call moves down the `fallback_models` chain, one
+      try per model, as long as no text has been streamed yet (see `_with_fallback`).
     - Automatic function calling is disabled: the graph owns the tool loop.
     """
 
@@ -258,7 +269,7 @@ class GeminiClient:
         self,
         *,
         api_key: str | None,
-        fallback_model: str = "",
+        fallback_models: Sequence[str] = (),
         max_output_tokens: int = 16384,
         timeout_s: float = 40.0,
         first_chunk_timeout_s: float = 30.0,
@@ -270,21 +281,21 @@ class GeminiClient:
         # overloaded model can keep the connection alive for minutes without answering.
         self._timeout_s = timeout_s
         self._first_chunk_timeout_s = first_chunk_timeout_s
-        self._fallback_model = fallback_model
+        self._fallbacks = tuple(m for m in fallback_models if m)
         self._max_output_tokens = max_output_tokens
         self._http_options = types.HttpOptions(
             timeout=int(timeout_s * 1000),
             retry_options=types.HttpRetryOptions(
                 # 503 (high demand) and 429 are NOT retried on the same model: we go
-                # straight to the fallback model instead (see _with_fallback).
+                # straight to the next model in the chain instead (see _with_fallback).
                 attempts=retry_attempts,
                 http_status_codes=[408, 500, 502, 504],
             ),
             httpx_async_client=http_client,
         )
         self._client: genai.Client | None = None
-        # Circuit breaker: model -> monotonic time until which it is skipped in favor of
-        # the fallback (an overloaded model can take 10-40 s just to answer 503).
+        # Circuit breaker: model -> monotonic time until which it goes to the back of the
+        # chain (an overloaded model can take 10-40 s just to answer 503).
         self._cooldown_until: dict[str, float] = {}
 
     @classmethod
@@ -292,7 +303,7 @@ class GeminiClient:
         key = settings.gemini_api_key.get_secret_value() if settings.gemini_api_key else None
         return cls(
             api_key=key,
-            fallback_model=settings.model_fallback,
+            fallback_models=settings.fallback_models,
             max_output_tokens=settings.llm_max_output_tokens,
             timeout_s=settings.llm_timeout_s,
             first_chunk_timeout_s=settings.llm_first_chunk_timeout_s,
@@ -405,13 +416,18 @@ class GeminiClient:
                 usage.get("cached_content_token_count"),
                 usage.get("candidates_token_count"),
             )
-            return ModelTurn(
+            turn = ModelTurn(
                 content={"role": "model", "parts": acc.parts},
                 finish_reason=finish,
                 outcome=outcome,
                 model=use_model,
                 usage=usage,
             )
+            if outcome == "error" and not emitted:
+                # Empty or malformed (e.g. MALFORMED_FUNCTION_CALL) with nothing shown yet:
+                # another model may well succeed.
+                raise _RetryableResult(turn, finish)
+            return turn
 
         return await self._with_fallback(label, model, attempt, can_fallback=lambda: not emitted)
 
@@ -516,6 +532,18 @@ class GeminiClient:
 
         await self._mapped("files.delete", go)
 
+    def chain(self, model: str) -> list[str]:
+        """Models to try, in order: the requested one, then the fallbacks. Models cooling
+        down after a recent failure go to the back (soonest-recovering first) instead of
+        being dropped, so one blip on the only healthy model can't fail the turn."""
+        models = list(dict.fromkeys([model, *self._fallbacks]))
+        now = time.monotonic()
+        ready = [m for m in models if self._cooldown_until.get(m, 0) <= now]
+        cooling = sorted(
+            (m for m in models if m not in ready), key=lambda m: self._cooldown_until[m]
+        )
+        return ready + cooling
+
     async def _with_fallback[R](
         self,
         label: str,
@@ -524,42 +552,74 @@ class GeminiClient:
         *,
         can_fallback: Callable[[], bool] = lambda: True,
     ) -> R:
+        """Try each model in `chain(model)` once. 429 / 5xx / timeouts put the model in
+        cooldown and move on; empty or malformed output moves on without a cooldown;
+        anything else (400, blocked) is final. Stops once text has been streamed
+        (`can_fallback`) or `FALLBACK_BUDGET_S` has passed."""
+
         async def go() -> R:
-            fb = self._fallback_model
-            if fb and fb != model and self._cooldown_until.get(model, 0) > time.monotonic():
-                return await attempt(fb)  # primary is cooling down: skip the wait
-            try:
-                return await attempt(model)
-            except (errors.ClientError, errors.ServerError, *_TIMEOUTS) as e:
-                retryable = isinstance(e, (errors.ServerError, *_TIMEOUTS)) or (
-                    isinstance(e, errors.ClientError) and e.code == 429
-                )
-                if retryable:
+            chain = self.chain(model)
+            started = time.monotonic()
+            tried: list[str] = []
+            for i, use in enumerate(chain):
+                tried.append(use)
+                try:
+                    return await attempt(use)
+                except _RetryableResult as e:
+                    failure: BaseException = e
+                    reason = e.reason
+                except LLMError as e:
+                    if e.kind != "bad_output":
+                        raise
+                    failure, reason = e, "bad_output"
+                except (errors.ClientError, errors.ServerError, *_TIMEOUTS, *_TRANSPORT) as e:
+                    if isinstance(e, errors.ClientError) and e.code != 429:
+                        raise
                     quota = isinstance(e, errors.ClientError)
-                    self._cooldown_until[model] = time.monotonic() + (
+                    self._cooldown_until[use] = time.monotonic() + (
                         QUOTA_COOLDOWN_S if quota else OVERLOAD_COOLDOWN_S
                     )
-                if retryable and fb and fb != model and can_fallback():
-                    reason = getattr(e, "code", None) or type(e).__name__
+                    failure, reason = e, str(getattr(e, "code", None) or type(e).__name__)
+                last = i == len(chain) - 1
+                out_of_time = time.monotonic() - started > FALLBACK_BUDGET_S
+                if last or out_of_time or not can_fallback():
                     log.warning(
-                        "llm.fallback label=%s model=%s reason=%s -> %s", label, model, reason, fb
+                        "llm.exhausted label=%s tried=%s reason=%s", label, ",".join(tried), reason
                     )
-                    return await attempt(fb)
-                raise
+                    if isinstance(failure, _RetryableResult):
+                        return cast(R, failure.result)
+                    failure.add_note(f"tried {' -> '.join(tried)}")
+                    raise failure
+                log.warning(
+                    "llm.fallback label=%s model=%s reason=%s -> %s",
+                    label,
+                    use,
+                    reason,
+                    chain[i + 1],
+                )
+            raise AssertionError("unreachable: chain is never empty")
 
         return await self._mapped(label, go)
 
     async def _mapped[R](self, label: str, call: Callable[[], Awaitable[R]]) -> R:
         """Map SDK/transport errors to LLMError, most specific first: quota, other 4xx,
-        5xx (after SDK retries), transport."""
+        5xx (after SDK retries), transport. The detail names the models tried."""
+
+        def detail(e: BaseException, what: object) -> str:
+            notes = "; ".join(getattr(e, "__notes__", ()))
+            return f"{label}: {what}" + (f" ({notes})" if notes else "")
+
         try:
             return await call()
+        except LLMError as e:
+            e.detail = detail(e, e.detail.removeprefix(f"{label}: "))
+            raise
         except errors.ClientError as e:
             if e.code == 429:
-                raise LLMError("quota", f"{label}: {e.status}") from e
+                raise LLMError("quota", detail(e, e.status)) from e
             log.error("llm.bad_request label=%s code=%s msg=%s", label, e.code, e.message)
-            raise LLMError("bad_request", f"{label}: {e.code} {e.status}") from e
+            raise LLMError("bad_request", detail(e, f"{e.code} {e.status}")) from e
         except errors.ServerError as e:
-            raise LLMError("unavailable", f"{label}: {e.code} {e.status}") from e
+            raise LLMError("unavailable", detail(e, f"{e.code} {e.status}")) from e
         except (*_TRANSPORT, TimeoutError) as e:
-            raise LLMError("unavailable", f"{label}: {type(e).__name__}") from e
+            raise LLMError("unavailable", detail(e, type(e).__name__)) from e

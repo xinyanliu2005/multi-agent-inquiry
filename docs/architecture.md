@@ -335,8 +335,10 @@ Graph nodes depend on an `LLMClient` protocol (`stream_turn`, `generate_json`, `
 | sampling params | not sent | Gemini 3 recommends defaults |
 | retries | none on the same model by default (`LLM_RETRY_ATTEMPTS=1`; SDK retry list 408/500/502/504) | An overloaded free-tier model mostly fails again |
 | deadlines | first streamed chunk ≤ 30 s, gaps between chunks ≤ 30 s, whole stream ≤ 180 s; non-streaming calls ≤ 40 s | A queued request on an overloaded model can hold the connection for minutes; httpx's per-read timeout is defeated by keep-alive bytes |
-| fallback | 429, 5xx (incl. 503 "high demand") and deadline/transport timeouts → retried once on `MODEL_FALLBACK`, only if nothing was streamed yet | Patients get an answer during an outage |
-| circuit breaker | a model that failed that way is skipped for 10 min | Only the first turn of an outage pays the wait |
+| fallback chain | 429, 5xx (incl. 503 "high demand"), deadline/transport errors, and empty or `MALFORMED_FUNCTION_CALL` turns → next model in `MODEL_FALLBACK` (default `gemini-3.5-flash-lite,gemini-3.1-flash-lite`), one try each, only while nothing has been streamed; no new model after 75 s; 400 and blocked are final | Each free-tier model has its own quota and its own outages; one blip on the only healthy model must not end the turn |
+| circuit breaker | a model that failed that way goes to the back of the chain for 10 min (tried last, never dropped) | Only the first turn of an outage pays the wait, and a cooling model is still a last resort |
+| router failure | mid-conversation → stay with the current specialist; otherwise `general` | A patient answering the Care Navigator's questions shouldn't land at the Front Desk |
+| diagnosis | canned replies record `kind: detail (tried a -> b -> c)` in `message_meta[i].error` (never sent to the model) | Failures can be explained from the checkpoint after the server log is gone |
 | tool mode `ANY` | `AgentConfig.must_start_with` forces the first call of a turn to pick from listed tools (Librarian: `search_medlineplus` or `handoff`) | Guarantees sourced answers even on a weaker fallback model |
 
 The SDK client is created lazily, so the app boots (and `/healthz` works) without a key. Chat turns then return a clear "GEMINI_API_KEY is not set" message.
@@ -357,7 +359,7 @@ So the sanctioned transform is now **the identity**: `render_for_agent(messages)
 - `tests/test_gemini_client.py` drives the real graph and the real SDK over a mocked HTTP transport, and asserts that turn 2's request body contains turn 1's contents plus the model reply byte-identically (`thoughtSignature` included), with identical `systemInstruction` and `tools`.
 - `tests/live/test_live_gemini.py` (opt-in) sends a real function-call turn produced under agent A's prompt back under agent B's prompt. This is the one assumption the mocked tests can't prove.
 
-**Open risks** (to check with the live suite and Phase 3): a function call in history that the current agent doesn't declare, and two consecutive user turns after a crashed turn. Fallbacks are listed in CLAUDE.md, open decision 3.
+**Verified live (2026-11-22):** a function call in history that the current agent doesn't declare is accepted, and so is history whose thought signatures came from a different model (every model in the fallback chain replayed a mixed-model thread). **Still open:** two consecutive user turns after a crashed turn (CLAUDE.md, open decision 2).
 
 ### 8.3 Streaming to the UI
 
@@ -387,7 +389,7 @@ Errors map most-specific first: `ClientError` 429 → `quota` (after the fallbac
 1. Implicit caching (free and structural: invariants 1–2). `cached_content_token_count` is logged per turn.
 2. Per-route `thinking_level` (supervisor and general at `low`).
 3. Deterministic routing before LLM routing (emergencies cost zero calls), and no LLM call for titles.
-4. Router on Flash-Lite (its own free-tier quota), plus the 429 fallback.
+4. Router on Flash-Lite (its own free-tier quota), plus a fallback chain across separate quota buckets.
 5. Concise prompts and a bounded tool budget.
 
 ---
