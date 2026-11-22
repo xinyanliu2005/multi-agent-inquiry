@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from inquiry.api.deps import Deps, User
 from inquiry.db.sessions import Session
+from inquiry.documents.pipeline import delete_document_everywhere
 from inquiry.llm.history import render_for_ui
 
 router = APIRouter(prefix="/api/sessions", tags=["sessions"])
@@ -71,8 +72,10 @@ async def patch_session(
 @router.delete("/{session_id}", status_code=204)
 async def delete_session(session_id: uuid.UUID, deps: Deps, user: User) -> Response:
     await owned(deps, user, session_id)
-    # Checkpoints first: if the row delete fails afterwards, a retry still works.
-    # Phase 4/5 add Files API files and the episodes entry here.
+    # Documents first (their Files API uploads and stored extractions), then checkpoints,
+    # then the row (documents rows cascade). Each step is retry-safe. Phase 5 adds episodes.
+    for doc in await deps.documents.list_for_user(user, session_id):
+        await delete_document_everywhere(doc, user_id=user, store=deps.store, llm=deps.llm)
     await deps.checkpointer.adelete_thread(str(session_id))
     await deps.sessions.delete(user, session_id)
     return Response(status_code=204)

@@ -17,8 +17,9 @@ from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.store.postgres.aio import AsyncPostgresStore
 
 from inquiry.api.deps import AppDeps
-from inquiry.api.routes import chat, health, profile, sessions
+from inquiry.api.routes import chat, documents, health, profile, sessions
 from inquiry.config import Settings, get_settings
+from inquiry.db.documents import PgDocumentRepo
 from inquiry.db.pool import create_pool
 from inquiry.db.sessions import PgSessionRepo
 from inquiry.graph.builder import build_graph
@@ -40,12 +41,16 @@ def create_app(settings: Settings | None = None, llm: LLMClient | None = None) -
         checkpointer = AsyncPostgresSaver(pool)
         store = AsyncPostgresStore(pool)
         client = llm or GeminiClient.from_settings(s)
-        graph = build_graph(client, s).compile(checkpointer=checkpointer, store=store)
+        document_repo = PgDocumentRepo(pool)
+        graph = build_graph(client, s, document_repo).compile(
+            checkpointer=checkpointer, store=store
+        )
         runs: set[asyncio.Task[None]] = set()
         app.state.deps = AppDeps(
             settings=s,
             graph=graph,
             sessions=PgSessionRepo(pool),
+            documents=document_repo,
             checkpointer=checkpointer,
             store=store,
             pool=pool,
@@ -70,6 +75,7 @@ def create_app(settings: Settings | None = None, llm: LLMClient | None = None) -
     app.include_router(sessions.router)
     app.include_router(chat.router)
     app.include_router(profile.router)
+    app.include_router(documents.router)
     return app
 
 

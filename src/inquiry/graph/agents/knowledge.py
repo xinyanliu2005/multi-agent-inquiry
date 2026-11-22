@@ -8,5 +8,9 @@ from inquiry.tools.handoff import HANDOFF
 from inquiry.tools.medlineplus import SEARCH_MEDLINEPLUS
 
 KNOWLEDGE = AgentConfig(
-    name="knowledge", system_prompt=prompts.load("knowledge"), tools=(HANDOFF, SEARCH_MEDLINEPLUS)
+    name="knowledge",
+    system_prompt=prompts.load("knowledge"),
+    tools=(HANDOFF, SEARCH_MEDLINEPLUS),
+    # Always look it up (or hand off) before answering, so answers can cite MedlinePlus.
+    must_start_with=("search_medlineplus", "handoff"),
 )

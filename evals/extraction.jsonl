@@ -1,0 +1,3 @@
+{"fixture": "CBC_REPORT", "is_medical_report": true, "report_type_contains": "blood", "flags": {"white blood cell": "high", "hemoglobin": "low", "platelets": "normal", "neutrophils": "normal"}, "pages": {"white blood cell": 1}, "follow_up_contains": "4 weeks"}
+{"fixture": "LIPID_REPORT", "is_medical_report": true, "report_type_contains": "lipid", "flags": {"total cholesterol": "high", "ldl": "high", "hdl": "normal", "triglycerides": "normal"}, "pages": {"ldl": 1}}
+{"fixture": "INVOICE", "is_medical_report": false, "flags": {}}

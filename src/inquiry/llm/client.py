@@ -8,12 +8,29 @@ They are passed to the SDK unchanged, so thought signatures round-trip byte-for-
 
 from __future__ import annotations
 
+import asyncio
+import io
 import logging
-from collections.abc import Awaitable, Callable, Sequence
+import time
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, Literal, Protocol, TypeVar, cast
 
 import httpx
+
+try:  # The SDK's default transport is `httpx2`, whose exceptions don't subclass httpx's.
+    import httpx2
+
+    _TIMEOUTS: tuple[type[Exception], ...] = (
+        httpx.TimeoutException,
+        httpx2.TimeoutException,
+        TimeoutError,  # our own asyncio deadlines
+    )
+    _TRANSPORT: tuple[type[Exception], ...] = (httpx.TransportError, httpx2.TransportError)
+except ImportError:  # pragma: no cover - depends on the installed SDK
+    _TIMEOUTS = (httpx.TimeoutException, TimeoutError)
+    _TRANSPORT = (httpx.TransportError,)
 from google import genai
 from google.genai import errors, types
 from pydantic import BaseModel, ValidationError
@@ -25,7 +42,7 @@ log = logging.getLogger(__name__)
 T = TypeVar("T", bound=BaseModel)
 
 Outcome = Literal["ok", "max_tokens", "blocked", "error"]
-ToolMode = Literal["AUTO", "NONE"]
+ToolMode = Literal["AUTO", "NONE", "ANY"]  # ANY = must call one of `allowed_tools`
 
 _THINKING: dict[str, types.ThinkingLevel] = {
     "minimal": types.ThinkingLevel.MINIMAL,
@@ -49,12 +66,17 @@ _ERRORS = {
 }
 
 
+OVERLOAD_COOLDOWN_S = 600.0  # skip a model this long after a 5xx/timeout
+STREAM_TOTAL_S = 180.0  # hard cap on one streamed turn
+QUOTA_COOLDOWN_S = 600.0  # ... and this long after a 429
+
+
 class LLMError(Exception):
     """A failed LLM call, classified so callers can pick a user-facing message."""
 
     def __init__(
         self,
-        kind: Literal["quota", "unavailable", "bad_request", "config", "bad_output"],
+        kind: Literal["quota", "unavailable", "bad_request", "config", "bad_output", "blocked"],
         detail: str,
     ) -> None:
         super().__init__(f"{kind}: {detail}")
@@ -75,6 +97,19 @@ class ModelTurn:
         return [p["function_call"] for p in self.content.get("parts", []) if "function_call" in p]
 
 
+@dataclass(frozen=True)
+class UploadedFile:
+    """A Gemini Files API upload. Files expire (48 h), so callers persist `expires_at`."""
+
+    uri: str
+    name: str  # resource name, e.g. "files/abc123", needed to delete it
+    mime_type: str
+    expires_at: datetime | None
+
+    def part(self) -> dict[str, Any]:
+        return {"file_data": {"file_uri": self.uri, "mime_type": self.mime_type}}
+
+
 class LLMClient(Protocol):
     @property
     def configured(self) -> bool: ...
@@ -90,6 +125,7 @@ class LLMClient(Protocol):
         thinking: ThinkingLevel,
         on_text: Callable[[str], None],
         tool_mode: ToolMode = "AUTO",
+        allowed_tools: Sequence[str] = (),
     ) -> ModelTurn: ...
 
     async def generate_json(
@@ -102,6 +138,22 @@ class LLMClient(Protocol):
         schema: type[T],
         thinking: ThinkingLevel,
     ) -> T: ...
+
+    async def generate_text(
+        self,
+        *,
+        label: str,
+        model: str,
+        system: str,
+        contents: list[dict[str, Any]],
+        thinking: ThinkingLevel,
+    ) -> str: ...
+
+    async def upload_file(
+        self, *, data: bytes, mime_type: str, display_name: str
+    ) -> UploadedFile: ...
+
+    async def delete_file(self, name: str) -> None: ...
 
 
 class PartAccumulator:
@@ -139,13 +191,47 @@ class PartAccumulator:
         return not self.parts
 
 
-def _strip_titles(schema: Any) -> Any:
-    """Pydantic adds `title` everywhere; Gemini only needs the structural keywords."""
-    if isinstance(schema, dict):
-        return {k: _strip_titles(v) for k, v in schema.items() if k != "title"}
-    if isinstance(schema, list):
-        return [_strip_titles(v) for v in schema]
-    return schema
+def _simplify(node: Any, defs: dict[str, Any], *, in_properties: bool = False) -> Any:
+    """Inline `$ref`s to `$defs` and drop Pydantic's `title` keywords (but never a *field*
+    that happens to be named "title"), leaving the plain structural JSON Schema."""
+    if isinstance(node, list):
+        return [_simplify(v, defs) for v in node]
+    if not isinstance(node, dict):
+        return node
+    if "$ref" in node and not in_properties:
+        target = defs[node["$ref"].rsplit("/", 1)[-1]]
+        merged = {**target, **{k: v for k, v in node.items() if k != "$ref"}}
+        return _simplify(merged, defs)
+    out: dict[str, Any] = {}
+    for key, value in node.items():
+        if key == "$defs":
+            continue
+        if key == "title" and not in_properties and isinstance(value, str):
+            continue
+        out[key] = _simplify(value, defs, in_properties=(key == "properties"))
+    return out
+
+
+async def _with_deadlines[C](
+    stream: AsyncIterator[C], *, first_s: float, idle_s: float, total_s: float
+) -> AsyncIterator[C]:
+    """Yield from `stream`, raising TimeoutError if the first chunk takes longer than
+    `first_s`, any later gap exceeds `idle_s`, or the whole stream exceeds `total_s`.
+    (httpx's read timeout alone is defeated by keep-alive bytes on a stalled stream.)"""
+    it = aiter(stream)
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + total_s
+    wait = first_s
+    while True:
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            raise TimeoutError("stream exceeded its total deadline")
+        try:
+            chunk = await asyncio.wait_for(anext(it), timeout=min(wait, remaining))
+        except StopAsyncIteration:
+            return
+        yield chunk
+        wait = idle_s
 
 
 def _as_sdk(contents: list[dict[str, Any]]) -> types.ContentListUnionDict:
@@ -154,15 +240,17 @@ def _as_sdk(contents: list[dict[str, Any]]) -> types.ContentListUnionDict:
 
 
 def json_schema_for(model: type[BaseModel]) -> dict[str, Any]:
-    return _strip_titles(model.model_json_schema())
+    schema = model.model_json_schema()
+    return _simplify(schema, schema.get("$defs", {}))
 
 
 class GeminiClient:
     """`LLMClient` backed by the official google-genai SDK (generateContent API).
 
     - One SDK client per process (created lazily so the app can boot without a key).
-    - SDK-level retries for 408/5xx; 429 is NOT retried in place (free-tier daily quotas
-      don't recover in seconds) but retried once on `fallback_model`.
+    - SDK-level retries for 408/500/502/504. Quota (429), overload (503) and timeouts are
+      not retried on the same model: the call is retried once on `fallback_model`, as long
+      as no text has been streamed yet.
     - Automatic function calling is disabled: the graph owns the tool loop.
     """
 
@@ -172,21 +260,32 @@ class GeminiClient:
         api_key: str | None,
         fallback_model: str = "",
         max_output_tokens: int = 16384,
-        timeout_s: float = 90.0,
-        retry_attempts: int = 3,
+        timeout_s: float = 40.0,
+        first_chunk_timeout_s: float = 30.0,
+        retry_attempts: int = 1,
         http_client: httpx.AsyncClient | None = None,
     ) -> None:
         self._api_key = api_key
+        # Hard deadlines on top of httpx's per-read timeout: a queued request on an
+        # overloaded model can keep the connection alive for minutes without answering.
+        self._timeout_s = timeout_s
+        self._first_chunk_timeout_s = first_chunk_timeout_s
         self._fallback_model = fallback_model
         self._max_output_tokens = max_output_tokens
         self._http_options = types.HttpOptions(
             timeout=int(timeout_s * 1000),
             retry_options=types.HttpRetryOptions(
-                attempts=retry_attempts, http_status_codes=[408, 500, 502, 503, 504]
+                # 503 (high demand) and 429 are NOT retried on the same model: we go
+                # straight to the fallback model instead (see _with_fallback).
+                attempts=retry_attempts,
+                http_status_codes=[408, 500, 502, 504],
             ),
             httpx_async_client=http_client,
         )
         self._client: genai.Client | None = None
+        # Circuit breaker: model -> monotonic time until which it is skipped in favor of
+        # the fallback (an overloaded model can take 10-40 s just to answer 503).
+        self._cooldown_until: dict[str, float] = {}
 
     @classmethod
     def from_settings(cls, settings: Settings) -> GeminiClient:
@@ -196,6 +295,7 @@ class GeminiClient:
             fallback_model=settings.model_fallback,
             max_output_tokens=settings.llm_max_output_tokens,
             timeout_s=settings.llm_timeout_s,
+            first_chunk_timeout_s=settings.llm_first_chunk_timeout_s,
             retry_attempts=settings.llm_retry_attempts,
         )
 
@@ -227,6 +327,7 @@ class GeminiClient:
         thinking: ThinkingLevel,
         on_text: Callable[[str], None],
         tool_mode: ToolMode = "AUTO",
+        allowed_tools: Sequence[str] = (),
     ) -> ModelTurn:
         config = types.GenerateContentConfig(
             system_instruction=system,
@@ -237,7 +338,10 @@ class GeminiClient:
             else None,
             tool_config=types.ToolConfig(
                 function_calling_config=types.FunctionCallingConfig(
-                    mode=types.FunctionCallingConfigMode(tool_mode)
+                    mode=types.FunctionCallingConfigMode(tool_mode),
+                    allowed_function_names=list(allowed_tools)
+                    if tool_mode == "ANY" and allowed_tools
+                    else None,
                 )
             )
             if tools
@@ -247,15 +351,29 @@ class GeminiClient:
             automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
         )
 
+        emitted = False
+
+        def emit(text: str) -> None:
+            nonlocal emitted
+            emitted = True
+            on_text(text)
+
         async def attempt(use_model: str) -> ModelTurn:
             acc = PartAccumulator()
             finish = "FINISH_REASON_UNSPECIFIED"
             usage: dict[str, Any] = {}
             prompt_blocked = False
-            stream = await self._sdk().aio.models.generate_content_stream(
-                model=use_model, contents=_as_sdk(contents), config=config
+            async with asyncio.timeout(self._first_chunk_timeout_s):
+                stream = await self._sdk().aio.models.generate_content_stream(
+                    model=use_model, contents=_as_sdk(contents), config=config
+                )
+            chunks = _with_deadlines(
+                stream,
+                first_s=self._first_chunk_timeout_s,
+                idle_s=self._first_chunk_timeout_s,
+                total_s=STREAM_TOTAL_S,
             )
-            async for chunk in stream:
+            async for chunk in chunks:
                 if chunk.prompt_feedback and chunk.prompt_feedback.block_reason:
                     prompt_blocked = True
                 if chunk.usage_metadata:
@@ -267,7 +385,7 @@ class GeminiClient:
                     for part in cand.content.parts:
                         acc.add(part.model_dump(mode="json", exclude_none=True))
                         if part.text and not part.thought:
-                            on_text(part.text)
+                            emit(part.text)
                 if cand.finish_reason:
                     finish = cand.finish_reason.value
             outcome: Outcome = "ok"
@@ -295,7 +413,7 @@ class GeminiClient:
                 usage=usage,
             )
 
-        return await self._with_fallback(label, model, attempt)
+        return await self._with_fallback(label, model, attempt, can_fallback=lambda: not emitted)
 
     async def generate_json(
         self,
@@ -310,15 +428,17 @@ class GeminiClient:
         config = types.GenerateContentConfig(
             system_instruction=system,
             response_mime_type="application/json",
+            automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
             response_json_schema=json_schema_for(schema),
             thinking_config=types.ThinkingConfig(thinking_level=_THINKING[thinking]),
             max_output_tokens=4096,
         )
 
         async def attempt(use_model: str) -> T:
-            resp = await self._sdk().aio.models.generate_content(
-                model=use_model, contents=_as_sdk(contents), config=config
-            )
+            async with asyncio.timeout(self._timeout_s):
+                resp = await self._sdk().aio.models.generate_content(
+                    model=use_model, contents=_as_sdk(contents), config=config
+                )
             text = resp.text
             if not text:
                 raise LLMError("bad_output", f"{label}: empty structured response")
@@ -331,19 +451,109 @@ class GeminiClient:
 
         return await self._with_fallback(label, model, attempt)
 
+    async def generate_text(
+        self,
+        *,
+        label: str,
+        model: str,
+        system: str,
+        contents: list[dict[str, Any]],
+        thinking: ThinkingLevel,
+    ) -> str:
+        config = types.GenerateContentConfig(
+            system_instruction=system,
+            thinking_config=types.ThinkingConfig(thinking_level=_THINKING[thinking]),
+            max_output_tokens=self._max_output_tokens,
+            automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+        )
+
+        async def attempt(use_model: str) -> str:
+            async with asyncio.timeout(self._timeout_s):
+                resp = await self._sdk().aio.models.generate_content(
+                    model=use_model, contents=_as_sdk(contents), config=config
+                )
+            cand = resp.candidates[0] if resp.candidates else None
+            finish = cand.finish_reason.value if cand and cand.finish_reason else ""
+            if (resp.prompt_feedback and resp.prompt_feedback.block_reason) or finish in _BLOCKED:
+                raise LLMError("blocked", f"{label}: {finish or 'prompt blocked'}")
+            text = (
+                "".join(p.text for p in (cand.content.parts or []) if p.text and not p.thought)
+                if cand and cand.content
+                else ""
+            )
+            if not text.strip():
+                raise LLMError("bad_output", f"{label}: empty response")
+            return text
+
+        return await self._with_fallback(label, model, attempt)
+
+    async def upload_file(self, *, data: bytes, mime_type: str, display_name: str) -> UploadedFile:
+        async def go() -> UploadedFile:
+            sdk = self._sdk()
+            f = await sdk.aio.files.upload(
+                file=io.BytesIO(data),
+                config=types.UploadFileConfig(mime_type=mime_type, display_name=display_name),
+            )
+            for _ in range(60):  # PDFs are usually ACTIVE immediately; poll briefly if not
+                if f.state != types.FileState.PROCESSING or not f.name:
+                    break
+                await asyncio.sleep(1)
+                f = await sdk.aio.files.get(name=f.name)
+            if f.state == types.FileState.FAILED or not f.uri or not f.name:
+                raise LLMError("bad_output", f"file processing failed: {f.state}")
+            return UploadedFile(
+                uri=f.uri,
+                name=f.name,
+                mime_type=f.mime_type or mime_type,
+                expires_at=f.expiration_time,
+            )
+
+        return await self._mapped("files.upload", go)
+
+    async def delete_file(self, name: str) -> None:
+        async def go() -> None:
+            await self._sdk().aio.files.delete(name=name)
+
+        await self._mapped("files.delete", go)
+
     async def _with_fallback[R](
-        self, label: str, model: str, attempt: Callable[[str], Awaitable[R]]
+        self,
+        label: str,
+        model: str,
+        attempt: Callable[[str], Awaitable[R]],
+        *,
+        can_fallback: Callable[[], bool] = lambda: True,
     ) -> R:
-        try:
+        async def go() -> R:
+            fb = self._fallback_model
+            if fb and fb != model and self._cooldown_until.get(model, 0) > time.monotonic():
+                return await attempt(fb)  # primary is cooling down: skip the wait
             try:
                 return await attempt(model)
-            except errors.ClientError as e:
-                fb = self._fallback_model
-                if e.code == 429 and fb and fb != model:
-                    log.warning("llm.quota label=%s model=%s -> fallback %s", label, model, fb)
+            except (errors.ClientError, errors.ServerError, *_TIMEOUTS) as e:
+                retryable = isinstance(e, (errors.ServerError, *_TIMEOUTS)) or (
+                    isinstance(e, errors.ClientError) and e.code == 429
+                )
+                if retryable:
+                    quota = isinstance(e, errors.ClientError)
+                    self._cooldown_until[model] = time.monotonic() + (
+                        QUOTA_COOLDOWN_S if quota else OVERLOAD_COOLDOWN_S
+                    )
+                if retryable and fb and fb != model and can_fallback():
+                    reason = getattr(e, "code", None) or type(e).__name__
+                    log.warning(
+                        "llm.fallback label=%s model=%s reason=%s -> %s", label, model, reason, fb
+                    )
                     return await attempt(fb)
                 raise
-        # Most specific first: quota, other 4xx, 5xx (after SDK retries), transport.
+
+        return await self._mapped(label, go)
+
+    async def _mapped[R](self, label: str, call: Callable[[], Awaitable[R]]) -> R:
+        """Map SDK/transport errors to LLMError, most specific first: quota, other 4xx,
+        5xx (after SDK retries), transport."""
+        try:
+            return await call()
         except errors.ClientError as e:
             if e.code == 429:
                 raise LLMError("quota", f"{label}: {e.status}") from e
@@ -351,5 +561,5 @@ class GeminiClient:
             raise LLMError("bad_request", f"{label}: {e.code} {e.status}") from e
         except errors.ServerError as e:
             raise LLMError("unavailable", f"{label}: {e.code} {e.status}") from e
-        except httpx.TransportError as e:
+        except (*_TRANSPORT, TimeoutError) as e:
             raise LLMError("unavailable", f"{label}: {type(e).__name__}") from e

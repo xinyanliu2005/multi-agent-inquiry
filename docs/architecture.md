@@ -122,13 +122,13 @@ flowchart TD
 | Agent | Responsibility | Tools | Model / thinking | Output style |
 |---|---|---|---|---|
 | **supervisor** | Classify the turn and pick one specialist, plus a risk level | none (structured output) | `gemini-3.5-flash-lite` / low | `{agent, risk_level, reason}` |
-| **inquiry** 问诊 | Collect symptoms step by step, assess urgency, recommend a department | `save_patient_info`, `handoff` | `gemini-3.8-flash` / medium | One or two focused follow-up questions per turn, then a structured summary and department suggestion |
-| **knowledge** 医学知识 | General medical knowledge questions | `search_medlineplus`, `handoff` | `gemini-3.8-flash` / medium | Plain-language answer citing the MedlinePlus pages it used |
-| **report** 报告解读 | Explain reports: abnormal values, what they generally mean, what to ask the doctor | `save_patient_info`, `handoff`, `get_report`*, `ask_report`* | `gemini-3.8-flash` / medium | Walkthrough of flagged values with page references |
-| **general** 通用客服 | Greetings, how to use the service, hospital FAQ, off-topic, fallback route | `handoff` | `gemini-3.8-flash` / low | Short and friendly. Steers medical questions back through handoff. |
+| **inquiry** · *AI Care Navigator* | Collect symptoms step by step, assess urgency, recommend a department | `save_patient_info`, `handoff` | `gemini-3.8-flash` / medium | One or two focused follow-up questions per turn, then a structured summary and department suggestion |
+| **knowledge** · *AI Health Librarian* | General medical knowledge questions | `search_medlineplus`, `handoff` | `gemini-3.8-flash` / medium | Plain-language answer citing the MedlinePlus pages it used |
+| **report** · *AI Results Guide* | Explain reports: abnormal values, what they generally mean, what to ask the doctor | `get_report`, `ask_report`, `save_patient_info`, `handoff` | `gemini-3.8-flash` / medium | Walkthrough of flagged values with page references |
+| **general** · *AI Front Desk* | Greetings, how to use the service, hospital FAQ, off-topic, fallback route | `handoff` | `gemini-3.8-flash` / low | Short and friendly. Steers medical questions back through handoff. |
 | **emergency** | Immediate safety response | none | n/a | Fixed, localized template (911 / nearest ER / crisis line 988 by default) |
 
-\* Phase 4. These are the tools each agent may *execute*. With `TOOL_DECLARATIONS=shared` (default) every specialist *declares* all of them (§7). Model and thinking level are per-agent env settings (`MODEL_<AGENT>`, `THINKING_<AGENT>`).
+Patient-facing names are AI care-team roles, never licensed titles ("doctor", "nurse"): California AB 489 (in force 2026-01-01) prohibits AI from implying a healthcare license. These are the tools each agent may *execute*. With `TOOL_DECLARATIONS=shared` (default) every specialist *declares* all of them (§7). Model and thinking level are per-agent env settings (`MODEL_<AGENT>`, `THINKING_<AGENT>`).
 
 ### 3.2 Routing: deterministic first, then LLM
 
@@ -302,8 +302,8 @@ Ownership check: every session endpoint verifies `sessions.user_id == auth user`
 | `handoff` | function | all specialists | `{reason}` → back to the supervisor | ✓ |
 | `save_patient_info` | function | inquiry, report | `{field: enum[...], value, evidence}`. Consent via `interrupt()` (§5.3). Namespace from `runtime.context.user_id` | ✓ |
 | `search_medlineplus` | function (client-side) | knowledge | `{query}` (English terms) → up to 3 MedlinePlus health topics `{title, url, source, summary}`. See below | ✓ |
-| `get_report` | function | report | `{document_id}` → extraction from the store, ownership-checked | Phase 4 |
-| `ask_report` | function | report | `{document_id, question}` → stateless sub-call with the PDF (re-uploaded if expired), returns text with page refs | Phase 4 |
+| `get_report` | function | report | `{document_id}` → extraction from the store, ownership-checked | ✓ |
+| `ask_report` | function | report | `{document_id, question}` → stateless sub-call with the PDF (re-uploaded if expired), returns text with page refs | ✓ |
 
 All declarations use `parameters_json_schema` generated from Pydantic (titles stripped). Args are validated server-side, and errors are returned as `{"error": ...}` so the model can correct itself.
 
@@ -333,8 +333,11 @@ Graph nodes depend on an `LLMClient` protocol (`stream_turn`, `generate_json`, `
 | `tool_config.function_calling_config.mode` | `AUTO`, or `NONE` when the tool budget is spent | Bounded loops without forcing calls |
 | structured output | `response_mime_type="application/json"` + `response_json_schema` | Router (and Phase 4 extraction) |
 | sampling params | not sent | Gemini 3 recommends defaults |
-| retries | SDK `HttpRetryOptions(attempts=3, codes=[408, 500, 502, 503, 504])` | Transient errors |
-| 429 | not retried in place; retried once on `MODEL_FALLBACK` | Free-tier daily quotas don't recover in seconds |
+| retries | none on the same model by default (`LLM_RETRY_ATTEMPTS=1`; SDK retry list 408/500/502/504) | An overloaded free-tier model mostly fails again |
+| deadlines | first streamed chunk ≤ 30 s, gaps between chunks ≤ 30 s, whole stream ≤ 180 s; non-streaming calls ≤ 40 s | A queued request on an overloaded model can hold the connection for minutes; httpx's per-read timeout is defeated by keep-alive bytes |
+| fallback | 429, 5xx (incl. 503 "high demand") and deadline/transport timeouts → retried once on `MODEL_FALLBACK`, only if nothing was streamed yet | Patients get an answer during an outage |
+| circuit breaker | a model that failed that way is skipped for 10 min | Only the first turn of an outage pays the wait |
+| tool mode `ANY` | `AgentConfig.must_start_with` forces the first call of a turn to pick from listed tools (Librarian: `search_medlineplus` or `handoff`) | Guarantees sourced answers even on a weaker fallback model |
 
 The SDK client is created lazily, so the app boots (and `/healthz` works) without a key. Chat turns then return a clear "GEMINI_API_KEY is not set" message.
 
@@ -377,7 +380,7 @@ A `: ping` comment every 15 s keeps proxies from closing idle streams. Thoughts 
 
 Gemini signals a declined or filtered response through `finish_reason` (`SAFETY`, `PROHIBITED_CONTENT`, `BLOCKLIST`, `SPII`, `RECITATION`) or `prompt_feedback.block_reason`. Medical content can occasionally trip these. In that case the agent discards any partial output, appends a fixed polite reply suggesting a clinician, and logs the finish reason. There is no server-side fallback model as there was with Claude; an operator can set `MODEL_<AGENT>` if one model blocks too often.
 
-Errors map most-specific first: `ClientError` 429 → `quota` (after the fallback model), other `ClientError` → `bad_request` (logged with code and message, since it's often a history-shape bug), `ServerError` → `unavailable` (after SDK retries), `httpx.TransportError` → `unavailable`. Every class becomes a canned, localized model reply that always mentions the emergency number.
+Errors map most-specific first: `ClientError` 429 → `quota` (after the fallback model), other `ClientError` → `bad_request` (logged with code and message, since it's often a history-shape bug), `ServerError` → `unavailable`, transport errors and our deadlines → `unavailable`. **Note:** the SDK's default transport is `httpx2`, whose exceptions do not subclass `httpx`'s, so both are caught; this was found with a real key on 2026-11-22, when an `httpx2.ReadTimeout` crashed a turn. Every class becomes a canned, localized model reply that always mentions the emergency number, and any unexpected exception in a node does the same (so a turn always ends with a model message).
 
 ### 8.5 Cost, quota, and latency levers (in order)
 
@@ -389,22 +392,27 @@ Errors map most-specific first: `ClientError` 429 → `quota` (after the fallbac
 
 ---
 
-## 9. Document processing (文档处理), Phase 4
+## 9. Document processing (文档处理)
 
 ```mermaid
 flowchart LR
-    UP["POST /documents<br/>multipart PDF"] --> V{"validate<br/>MIME + magic bytes<br/>size / pages"}
+    UP["UI: + in chat input<br/>POST /api/documents"] --> V{"validate<br/>magic bytes, pypdf<br/>≤ 10 MB, ≤ 30 pages"}
     V -- ok --> DB[("documents row<br/>content bytea<br/>status=processing")]
     DB --> F["Files API upload<br/>→ file_uri (expires 48 h)"]
     F --> EX["extract: generate_content<br/>response_json_schema=MedicalReport<br/>thinking=high"]
     EX --> STORE[("store: patients/uid/reports")]
     EX --> DB2[("status=ready")]
-    DB2 --> CHAT["next chat turn carries<br/>attachments = doc_id list"]
+    DB2 --> CHAT["UI polls until ready, then chat turn<br/>attachments = doc ids (owned + ready)"]
     CHAT --> RA["report agent:<br/>get_report → extraction JSON<br/>ask_report → sub-call with PDF"]
 ```
 
 - **Why PDFs stay out of the shared history:** Gemini Files API files are deleted after **48 hours**. A `file_data` part in `state["messages"]` would turn into a dead reference, and because history is append-only and signature-bound, it couldn't be replaced. So the PDF bytes live in Postgres (`documents.content`), `file_uri` / `file_expires_at` cache the latest upload, and the PDF is only ever attached to stateless sub-calls (extraction and `ask_report`), which re-upload when it has expired. The main conversation sees only text (tool results).
-- **Extraction schema (`MedicalReport`):** report type, date, institution, patient demographics (only as written), `lab_results[] {name, value, unit, reference_range, flag: high|low|normal|unknown, page}`, `findings[]`, `impressions[]`, `medications[]`, `follow_up[]`, and a plain-language `summary`. Structured output guarantees schema-valid JSON.
+- **Validation (`documents/validate.py`):** non-empty, ≤ `MAX_UPLOAD_MB` (10), `%PDF-` magic bytes, parseable by pypdf, not encrypted, 1–`MAX_PDF_PAGES` (30) pages. The filename is sanitized (no path, markup or control characters, ≤ 80 chars) because it later appears in model context as data. The API reads at most the cap + 1 byte.
+- **Upload (`documents/pipeline.py::ensure_uploaded`):** `files.upload` with `display_name=report-<document id>` (never the filename, which may contain a name), poll until `ACTIVE`, store `file_uri` / `file_name` / `file_expires_at`; re-upload when within 10 minutes of expiry.
+- **Extraction schema (`MedicalReport`):** `is_medical_report`, report type, date, institution, `lab_results[] {name, value, unit, reference_range, flag: high|low|normal|abnormal|unknown, page}`, `findings[] {text, page}`, `impressions[]`, `medications[]`, `follow_up[]`, and a plain-language `summary`. No patient identifiers are extracted. No `Optional` fields and `$defs` are inlined, so the schema stays in the subset every model accepts. A non-medical document marks the upload `failed` with a clear message.
+- **Report tools:** `get_report` returns the stored extraction (or lists reports); `ask_report` attaches the PDF to a stateless call with `prompts/report_qa.md` ("answer only from the document, cite pages") and returns the answer text.
+- **The turn:** the API validates attachments (404 if not the caller's, 409 if not ready) and passes `{id, filename, pages}`; `load_context` adds an `<attached_documents>` part listing them; the supervisor routes to `report` deterministically.
+- **Deletion:** `DELETE /api/documents/{id}` and session deletion remove the Files API upload (best effort; it expires anyway), the stored extraction, and the row.
 - **Citations:** Gemini has no Claude-style document citations, so page references come from the `page` fields in the extraction and from `ask_report` answers.
 - **Async:** extraction runs as a background task in the MVP and moves to a worker queue later. The UI polls `GET /documents/{id}`.
 - **Untrusted input:** PDF content is data. It never enters a system instruction, extraction output is schema-validated before storage, and `ask_report` answers come back as function responses (data, not instructions).
@@ -467,8 +475,10 @@ async def lifespan(app: FastAPI):
 | POST | `/api/sessions/{id}/chat` | **SSE**: run one turn `{text, attachments[]}` | ✓ |
 | POST | `/api/sessions/{id}/resume` | **SSE**: answer a consent prompt `{approved}` | ✓ |
 | POST | `/api/sessions/{id}/regenerate` | **SSE**: fork from before the last answer | Phase 5 |
-| POST | `/api/documents` | Upload PDF, returns `{id, status}` | Phase 4 |
-| GET | `/api/documents/{id}` | Status + extraction | Phase 4 |
+| POST | `/api/documents` | Upload PDF (multipart `file`, optional `session_id`), returns 202 `{id, status}` | ✓ |
+| GET | `/api/documents` | The user's documents | ✓ |
+| GET | `/api/documents/{id}` | Status, error, extraction | ✓ |
+| DELETE | `/api/documents/{id}` | Remove PDF, Files API upload, extraction | ✓ |
 | GET / DELETE | `/api/me/profile[/{field}]` | View and delete long-term memory | ✓ |
 | GET | `/healthz` | DB + pool stats + whether the LLM is configured | ✓ |
 
@@ -491,12 +501,12 @@ Auth in the MVP is the dev header `X-User-Id`, mapped to `user_id` and replaced 
 
 | Layer | What | How |
 |---|---|---|
-| Unit | Reducers, `render_for_agent`, `PartAccumulator`, red-flag rules, templates, tool error paths, MedlinePlus parsing/cache/rate limit | pytest + `FakeLLM` (no network) |
-| Graph | Routing, emergency (zero LLM calls), handoff, hop limit, router fallback, tool budget, blocked/failed turns, memory injection, multi-turn persistence, stream events, consent approve/decline/unchanged, multiple prompts per turn, tool permissions, shared vs per-agent declarations | Compile with `InMemorySaver` + `InMemoryStore` |
-| Contract | Each agent's request carries the previous request's contents byte-identically, with signatures, identical system instruction and tools | Real graph + real google-genai SDK + `httpx.MockTransport` |
-| Integration | API end to end, resume after a process restart, ownership, run lease, delete, 20 concurrent turns on a 3-connection pool, consent → resume → profile → next session → forget | docker Postgres, `-m integration` |
-| Live | Real API accepts stored history, including replay under a different system prompt | `-m live`, needs a key |
-| Evals | Emergency recall (100%, 93 cases zh/en incl. negation and educational negatives), routing accuracy (≥ 95% target, 36 cases), extraction field accuracy (Phase 4), answer groundedness | `evals/` (synthetic only) |
+| Unit | Reducers, `render_for_agent`, `PartAccumulator`, red-flag rules, templates, tool error paths, MedlinePlus parsing/cache/rate limit, PDF validation, extraction pipeline, re-upload on expiry | pytest + `FakeLLM` (no network) |
+| Graph | Routing, emergency (zero LLM calls), handoff, hop limit, router fallback, tool budget, blocked/failed turns, memory injection, multi-turn persistence, stream events, consent approve/decline/unchanged, multiple prompts per turn, tool permissions, shared vs per-agent declarations, attachment routing, `get_report`/`ask_report` ownership, PDF never in history | Compile with `InMemorySaver` + `InMemoryStore` |
+| Contract | Each agent's request carries the previous request's contents byte-identically, with signatures, identical system instruction and tools; Files API resumable upload and `generate_text` wire format | Real graph + real google-genai SDK + `httpx.MockTransport` |
+| Integration | API end to end, resume after a process restart, ownership, run lease, delete, 20 concurrent turns on a 3-connection pool, consent → resume → profile → next session → forget, upload → extraction → attach → Results Guide → session-delete cleanup, upload validation | docker Postgres, `-m integration` |
+| Live | Real API accepts stored history (incl. replay under a different system prompt and undeclared tools in history); real Files API upload + extraction | `-m live`, needs a key |
+| Evals | Emergency recall (100%, 93 cases zh/en incl. negation and educational negatives), routing accuracy (≥ 95% target, 36 cases), extraction field accuracy (synthetic CBC, lipid panel, invoice; `run_extraction.py`), answer groundedness (later) | `evals/` (synthetic only) |
 
 ---
 
@@ -505,11 +515,14 @@ Auth in the MVP is the dev header `X-User-Id`, mapped to `user_id` and replaced 
 ![Welcome view](images/ui-welcome.png)
 
 - **Identity:** white and pine green, clinical. Tokens in `.streamlit/config.toml` (white `#FFFFFF`, mist `#F2F7F4`, pine `#0B5D45`, fern `#E3F1E9`, sage `#D3E3DA`, ink `#13221C`; emergency red `#B42318` only for emergency guidance). Fonts: Source Serif 4 for headings (a medical-journal register) and IBM Plex Sans for body. Layout CSS is in `frontend/style.css`.
-- **Signature:** a pine "care desk" header listing the four desks. The desk handling the conversation is lit (and an Emergency chip appears for emergency turns), making the hub-and-spoke routing visible to the patient.
+- **Signature:** a pine "Your AI care team" header listing the four roles (Care Navigator, Health Librarian, Results Guide, Front Desk); it turns compact inside a conversation. The role handling the conversation is lit (and an Emergency chip appears for emergency turns), making the hub-and-spoke routing visible to the patient.
 - **Messages** render in keyed containers (`st-key-msg-u-*`, `-a-*`, `-e-*`) styled as a fern patient bubble, a white assistant card with a desk eyebrow, and a red-bordered emergency card. Streaming shows "Thinking…" until the first token, plus tool status lines ("Checked MedlinePlus").
 - **Consent card** replaces the input while a prompt is pending (see §5.3). **What I remember** in the sidebar lists saved facts with **Forget** buttons.
-- **Welcome view** offers three example prompts. `?c=<session id>` deep-links a conversation. The dev user switcher is under "Developer". `toolbarMode = "minimal"` hides Streamlit's Deploy/dev menu.
-- More screenshots: `docs/images/ui-consent.png`, `ui-knowledge.png`, `ui-emergency.png`, `ui-mobile.png`.
+- **Reports:** attach PDFs with the **+** in the chat input; the UI uploads, shows "Reading your report…" until extraction finishes, then sends the turn with the attachments. Messages show a PDF chip; the sidebar lists reports with Remove.
+- **Role icons:** compass (Care Navigator), open book (Health Librarian), report with chart (Results Guide), speech bubble (Front Desk), drawn as inline SVG line icons. Each appears on its welcome card and as the avatar on its replies; emergency replies use a red warning avatar.
+- **Welcome view:** "How can we help today?" plus four "meet your AI care team" cards, each with a one-tap example question.
+- **Polish:** three-dot typing indicator, gentle entrance animation for new messages (disabled under reduced motion), raised message box, card-style sidebar items with status pills, faint mint glow behind the header. `?c=<session id>` deep-links a conversation. The dev user switcher is under "Developer". `toolbarMode = "minimal"` hides Streamlit's Deploy/dev menu.
+- More screenshots: `docs/images/ui-report.png`, `ui-consent.png`, `ui-knowledge.png`, `ui-emergency.png`, `ui-mobile.png`.
 
 ## 15. Roadmap
 
@@ -519,6 +532,6 @@ Phases and checkboxes are tracked in [CLAUDE.md](../CLAUDE.md#roadmap--status). 
 1. **Vertical slice** ✓: chat, refresh the page, and the conversation is still there (checkpointer proven, including across an app restart)
 2. **Hub-and-spoke** ✓: the UI shows which agent answered; a red-flag message returns the emergency template instantly
 3. **Tools + memory** ✓: the assistant asks permission to remember an allergy, and a new session knows it; knowledge answers cite MedlinePlus
-4. **Documents**: upload a synthetic lab report and get abnormal values explained with page references
+4. **Documents** ✓: upload a synthetic lab report and get abnormal values explained with page references
 5. **Sessions**: browse history, regenerate an answer (fork), delete a session completely
 6. **Hardening**: auth, rate limits, load test results for the pool, Docker image, evals in CI

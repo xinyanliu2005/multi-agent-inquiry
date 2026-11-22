@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import base64
 import itertools
+import uuid
 from collections import defaultdict, deque
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from typing import Any, TypeVar
 
 import pytest
@@ -14,9 +16,10 @@ from langgraph.store.memory import InMemoryStore
 from pydantic import BaseModel
 
 from inquiry.config import Settings
+from inquiry.db.documents import Document
 from inquiry.graph.builder import build_graph
 from inquiry.graph.state import InquiryState, RunContext
-from inquiry.llm.client import LLMError, ModelTurn
+from inquiry.llm.client import LLMError, ModelTurn, UploadedFile
 
 T = TypeVar("T", bound=BaseModel)
 _sig = itertools.count(1)
@@ -50,6 +53,10 @@ class FakeLLM:
     turns: dict[str, deque[Any]] = field(default_factory=lambda: defaultdict(deque))
     calls: list[dict[str, Any]] = field(default_factory=list)
     configured: bool = False
+    extractions: deque[Any] = field(default_factory=deque)  # generate_json(label="extraction")
+    texts: deque[Any] = field(default_factory=deque)  # generate_text
+    uploads: list[dict[str, Any]] = field(default_factory=list)
+    deleted: list[str] = field(default_factory=list)
 
     def route(self, agent: str, risk: str = "medium") -> FakeLLM:
         self.routes.append({"agent": agent, "risk_level": risk, "reason": "test"})
@@ -73,6 +80,7 @@ class FakeLLM:
         thinking: str,
         on_text: Callable[[str], None],
         tool_mode: str = "AUTO",
+        allowed_tools: Sequence[str] = (),
     ) -> ModelTurn:
         self.calls.append(
             {
@@ -82,6 +90,7 @@ class FakeLLM:
                 "tools": list(tools),
                 "contents": list(contents),
                 "tool_mode": tool_mode,
+                "allowed_tools": list(allowed_tools),
             }
         )
         if not self.turns[label]:
@@ -107,12 +116,119 @@ class FakeLLM:
         self.calls.append(
             {"label": label, "model": model, "system": system, "contents": list(contents)}
         )
-        if not self.routes:
-            raise AssertionError("no scripted route left")
-        value = self.routes.popleft()
+        queue = self.extractions if label == "extraction" else self.routes
+        if not queue:
+            raise AssertionError(f"no scripted {label} result left")
+        value = queue.popleft()
         if isinstance(value, Exception):
             raise value
         return schema.model_validate(value)
+
+    async def generate_text(
+        self,
+        *,
+        label: str,
+        model: str,
+        system: str,
+        contents: list[dict[str, Any]],
+        thinking: str,
+    ) -> str:
+        self.calls.append(
+            {"label": label, "model": model, "system": system, "contents": list(contents)}
+        )
+        if not self.texts:
+            raise AssertionError("no scripted text left")
+        value = self.texts.popleft()
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+    async def upload_file(self, *, data: bytes, mime_type: str, display_name: str) -> UploadedFile:
+        n = len(self.uploads) + 1
+        self.uploads.append(
+            {"bytes": len(data), "mime_type": mime_type, "display_name": display_name}
+        )
+        return UploadedFile(
+            uri=f"https://fake.example/files/f{n}",
+            name=f"files/f{n}",
+            mime_type=mime_type,
+            expires_at=datetime.now(UTC) + timedelta(hours=48),
+        )
+
+    async def delete_file(self, name: str) -> None:
+        self.deleted.append(name)
+
+
+class FakeDocs:
+    """In-memory DocumentRepo (same ownership semantics as PgDocumentRepo)."""
+
+    def __init__(self) -> None:
+        self.rows: dict[uuid.UUID, Document] = {}
+
+    async def create(
+        self,
+        *,
+        user_id: str,
+        session_id: uuid.UUID | None,
+        filename: str,
+        sha256: str,
+        pages: int,
+        content: bytes,
+    ) -> Document:
+        doc = Document(
+            id=uuid.uuid4(),
+            user_id=user_id,
+            session_id=session_id,
+            filename=filename,
+            sha256=sha256,
+            pages=pages,
+            mime_type="application/pdf",
+            status="processing",
+            error=None,
+            file_uri=None,
+            file_name=None,
+            file_expires_at=None,
+            created_at=datetime.now(UTC),
+            processed_at=None,
+            content=content,
+        )
+        self.rows[doc.id] = doc
+        return doc.model_copy(update={"content": None})
+
+    async def get(
+        self, user_id: str, doc_id: uuid.UUID, *, with_content: bool = False
+    ) -> Document | None:
+        doc = self.rows.get(doc_id)
+        if doc is None or doc.user_id != user_id:
+            return None
+        return doc if with_content else doc.model_copy(update={"content": None})
+
+    async def list_for_user(
+        self, user_id: str, session_id: uuid.UUID | None = None
+    ) -> list[Document]:
+        return [
+            d
+            for d in self.rows.values()
+            if d.user_id == user_id and (session_id is None or d.session_id == session_id)
+        ]
+
+    async def set_file(
+        self, doc_id: uuid.UUID, *, uri: str, name: str, expires_at: datetime | None
+    ) -> None:
+        self.rows[doc_id] = self.rows[doc_id].model_copy(
+            update={"file_uri": uri, "file_name": name, "file_expires_at": expires_at}
+        )
+
+    async def set_status(self, doc_id: uuid.UUID, status: str, error: str | None = None) -> None:
+        self.rows[doc_id] = self.rows[doc_id].model_copy(
+            update={"status": status, "error": error, "processed_at": datetime.now(UTC)}
+        )
+
+    async def delete(self, user_id: str, doc_id: uuid.UUID) -> Document | None:
+        doc = await self.get(user_id, doc_id)
+        if doc:
+            del self.rows[doc_id]
+        return doc
 
 
 @pytest.fixture
@@ -132,8 +248,13 @@ def store() -> InMemoryStore:
 
 
 @pytest.fixture
-def graph(fake_llm: FakeLLM, settings: Settings, store: InMemoryStore):
-    return build_graph(fake_llm, settings).compile(checkpointer=InMemorySaver(), store=store)
+def docs() -> FakeDocs:
+    return FakeDocs()
+
+
+@pytest.fixture
+def graph(fake_llm: FakeLLM, settings: Settings, store: InMemoryStore, docs: FakeDocs):
+    return build_graph(fake_llm, settings, docs).compile(checkpointer=InMemorySaver(), store=store)
 
 
 def ctx(user: str = "u1", session: str = "s1") -> RunContext:
@@ -148,4 +269,4 @@ def turn_input(text: str) -> InquiryState:
     return {"turn_input": {"text": text, "attachments": []}}
 
 
-__all__ = ["FakeLLM", "LLMError", "call_turn", "cfg", "ctx", "text_turn", "turn_input"]
+__all__ = ["FakeDocs", "FakeLLM", "LLMError", "call_turn", "cfg", "ctx", "text_turn", "turn_input"]

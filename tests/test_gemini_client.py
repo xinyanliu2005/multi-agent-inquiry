@@ -328,3 +328,198 @@ async def test_history_contract_prefix_is_byte_identical_across_turns(settings):
     # The router is a separate model with its own frozen prompt.
     routers = rec.bodies(":generateContent")
     assert len(routers) == 2 and routers[0]["systemInstruction"] == routers[1]["systemInstruction"]
+
+
+@pytest.mark.parametrize("failure", ["overloaded_503", "timeout"])
+async def test_overload_and_timeout_fall_back_before_any_text(failure: str):
+    """Real-world case (2026-11-21): gemini-3.8-flash returned 503 'high demand' or hung."""
+
+    def respond(url: str, body: dict[str, Any]) -> httpx.Response:
+        if "gemini-3.8-flash" in url:
+            if failure == "timeout":
+                raise httpx.ReadTimeout("model hung")
+            return httpx.Response(
+                503,
+                json={"error": {"code": 503, "status": "UNAVAILABLE", "message": "high demand"}},
+            )
+        return text_stream("Fallback answer.")
+
+    rec = Recorder(respond)
+    turn = await client_for(rec, fallback_model="gemini-3.5-flash-lite").stream_turn(
+        label="t",
+        model="gemini-3.8-flash",
+        system="s",
+        tools=[],
+        contents=[{"role": "user", "parts": [{"text": "q"}]}],
+        thinking="low",
+        on_text=lambda _: None,
+    )
+    assert turn.model == "gemini-3.5-flash-lite"
+    assert turn.content["parts"][0]["text"] == "Fallback answer."
+
+
+async def test_overloaded_model_is_skipped_during_cooldown():
+    calls: list[str] = []
+
+    def respond(url: str, body: dict[str, Any]) -> httpx.Response:
+        model = url.split("/models/")[1].split(":")[0]
+        calls.append(model)
+        if model == "gemini-3.8-flash":
+            return httpx.Response(
+                503,
+                json={"error": {"code": 503, "status": "UNAVAILABLE", "message": "high demand"}},
+            )
+        return text_stream("ok")
+
+    client = client_for(Recorder(respond), fallback_model="gemini-3.5-flash-lite")
+    for _ in range(2):
+        await client.stream_turn(
+            label="t",
+            model="gemini-3.8-flash",
+            system="s",
+            tools=[],
+            contents=[{"role": "user", "parts": [{"text": "q"}]}],
+            thinking="low",
+            on_text=lambda _: None,
+        )
+    # The second turn goes straight to the fallback without waiting on the primary.
+    assert calls == ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.5-flash-lite"]
+
+
+async def test_sdk_default_transport_timeouts_also_fall_back():
+    """Production bug (2026-11-22): the SDK's default transport raises httpx2.ReadTimeout,
+    which is not an httpx exception; it crashed the turn instead of using the fallback."""
+    import httpx2
+
+    def respond(url: str, body: dict[str, Any]) -> httpx.Response:
+        if "gemini-3.8-flash" in url:
+            raise httpx2.ReadTimeout("model hung")
+        return text_stream("Fallback answer.")
+
+    turn = await client_for(Recorder(respond), fallback_model="gemini-3.5-flash-lite").stream_turn(
+        label="t",
+        model="gemini-3.8-flash",
+        system="s",
+        tools=[],
+        contents=[{"role": "user", "parts": [{"text": "q"}]}],
+        thinking="low",
+        on_text=lambda _: None,
+    )
+    assert turn.model == "gemini-3.5-flash-lite"
+
+
+async def test_httpx2_transport_error_without_fallback_is_unavailable():
+    import httpx2
+
+    def respond(url: str, body: dict[str, Any]) -> httpx.Response:
+        raise httpx2.ConnectError("no route")
+
+    with pytest.raises(LLMError) as ei:
+        await client_for(Recorder(respond)).generate_json(
+            label="r",
+            model="m",
+            system="s",
+            schema=RouteDecision,
+            thinking="low",
+            contents=[{"role": "user", "parts": [{"text": "q"}]}],
+        )
+    assert ei.value.kind == "unavailable"
+
+
+async def test_stream_that_never_starts_hits_the_first_chunk_deadline():
+    """A queued request can keep the connection open without answering; the first-chunk
+    deadline must trigger the fallback instead of waiting for minutes."""
+    import asyncio as aio
+
+    class Stalled(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            await aio.sleep(30)
+            yield b""
+
+    def respond(url: str, body: dict[str, Any]) -> httpx.Response:
+        if "gemini-3.8-flash" in url:
+            return httpx.Response(
+                200, stream=Stalled(), headers={"content-type": "text/event-stream"}
+            )
+        return text_stream("Fallback answer.")
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(Recorder(respond)))
+    client = GeminiClient(
+        api_key="k",
+        http_client=http,
+        retry_attempts=1,
+        fallback_model="gemini-3.5-flash-lite",
+        first_chunk_timeout_s=0.2,
+    )
+    turn = await aio.wait_for(
+        client.stream_turn(
+            label="t",
+            model="gemini-3.8-flash",
+            system="s",
+            tools=[],
+            contents=[{"role": "user", "parts": [{"text": "q"}]}],
+            thinking="low",
+            on_text=lambda _: None,
+        ),
+        timeout=5,
+    )
+    assert turn.model == "gemini-3.5-flash-lite"
+
+
+async def test_stream_that_stalls_midway_is_cut_off():
+    """Seen live: a fallback stream started, then stalled for minutes."""
+    import asyncio as aio
+    import json as _json
+
+    class StallsAfterFirstChunk(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            first = {"candidates": [{"content": {"role": "model", "parts": [{"text": ""}]}}]}
+            yield f"data: {_json.dumps(first)}\r\n\r\n".encode()
+            await aio.sleep(30)
+
+    def respond(url: str, body: dict[str, Any]) -> httpx.Response:
+        return httpx.Response(
+            200, stream=StallsAfterFirstChunk(), headers={"content-type": "text/event-stream"}
+        )
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(Recorder(respond)))
+    client = GeminiClient(
+        api_key="k", http_client=http, retry_attempts=1, first_chunk_timeout_s=0.2
+    )
+    with pytest.raises(LLMError) as ei:
+        await aio.wait_for(
+            client.stream_turn(
+                label="t",
+                model="m",
+                system="s",
+                tools=[],
+                contents=[{"role": "user", "parts": [{"text": "q"}]}],
+                thinking="low",
+                on_text=lambda _: None,
+            ),
+            timeout=5,
+        )
+    assert ei.value.kind == "unavailable"
+
+
+async def test_required_tool_call_wire_format():
+    rec = Recorder(lambda u, b: text_stream("x"))
+    await client_for(rec).stream_turn(
+        label="t",
+        model="m",
+        system="s",
+        contents=[{"role": "user", "parts": [{"text": "q"}]}],
+        thinking="low",
+        on_text=lambda _: None,
+        tool_mode="ANY",
+        allowed_tools=["search_medlineplus", "handoff"],
+        tools=[
+            {
+                "name": "search_medlineplus",
+                "description": "d",
+                "parameters_json_schema": {"type": "object", "properties": {}},
+            }
+        ],
+    )
+    fcc = rec.requests[0][1]["toolConfig"]["functionCallingConfig"]
+    assert fcc["mode"] == "ANY" and fcc["allowedFunctionNames"] == ["search_medlineplus", "handoff"]

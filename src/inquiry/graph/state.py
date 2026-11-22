@@ -22,9 +22,15 @@ def append_only(left: list[Any] | None, right: list[Any] | Any | None) -> list[A
     return base + (right if isinstance(right, list) else [right])
 
 
+class Attachment(TypedDict):
+    id: str
+    filename: str
+    pages: int
+
+
 class TurnInput(TypedDict):
     text: str
-    attachments: list[str]
+    attachments: list[Attachment]  # validated (owned, ready) by the API before the run
 
 
 class InquiryState(TypedDict, total=False):

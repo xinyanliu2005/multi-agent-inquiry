@@ -11,7 +11,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 # Gemini thinking levels. `minimal` is NOT accepted by gemini-3.8-flash (400), so the
 # defaults below only use low/medium/high, which every current Flash model accepts.
 ThinkingLevel = Literal["minimal", "low", "medium", "high"]
-LLMRole = Literal["supervisor", "inquiry", "knowledge", "report", "general"]
+LLMRole = Literal["supervisor", "inquiry", "knowledge", "report", "general", "extraction"]
 
 
 class Settings(BaseSettings):
@@ -27,7 +27,9 @@ class Settings(BaseSettings):
     model_knowledge: str | None = None
     model_report: str | None = None
     model_general: str | None = None
-    # Retried once with this model when the primary returns 429 RESOURCE_EXHAUSTED.
+    model_extraction: str | None = None  # report PDF → structured data
+    # Used once when the primary is out of quota (429), overloaded (5xx) or times out,
+    # as long as nothing has been streamed to the patient yet.
     # Empty string disables the fallback.
     model_fallback: str = "gemini-3.5-flash-lite"
 
@@ -36,17 +38,26 @@ class Settings(BaseSettings):
     thinking_knowledge: ThinkingLevel = "medium"
     thinking_report: ThinkingLevel = "medium"
     thinking_general: ThinkingLevel = "low"
+    thinking_extraction: ThinkingLevel = "high"
 
     # Thinking tokens count toward max_output_tokens on Gemini, so leave headroom.
     llm_max_output_tokens: int = 16384
-    llm_timeout_s: float = 90.0
-    llm_retry_attempts: int = 3
+    # Per-request timeout. Overloaded models can hang; we fail fast and use the fallback.
+    llm_timeout_s: float = 40.0  # whole non-streaming call
+    llm_first_chunk_timeout_s: float = 30.0  # streaming: first chunk must arrive by then
+    # 1 = no same-model retry: on the free tier an overloaded model mostly times out again,
+    # so failures go straight to MODEL_FALLBACK instead.
+    llm_retry_attempts: int = 1
 
     # --- Database ---------------------------------------------------------------------
     database_url: str = "postgresql://inquiry:inquiry@localhost:5432/inquiry"
     db_pool_min_size: int = 2
     db_pool_max_size: int = 10
     db_pool_timeout_s: float = 10.0
+
+    # --- Documents ----------------------------------------------------------------------
+    max_upload_mb: int = 10
+    max_pdf_pages: int = 30
 
     # --- Locale & safety --------------------------------------------------------------
     # English (US) by default. For mainland China use LOCALE=zh-CN, EMERGENCY_NUMBER=120,

@@ -83,6 +83,9 @@ def make_supervisor(llm: LLMClient, settings: Settings):
         except LLMError as e:
             log.warning("router unavailable (%s); falling back to general", e.kind)
             return go("general", risk_level="unknown", reason=f"router_unavailable:{e.kind}")
+        except Exception:
+            log.exception("router crashed; falling back to general")
+            return go("general", risk_level="unknown", reason="router_unavailable:error")
 
         if decision.risk_level == "emergency":
             return go(

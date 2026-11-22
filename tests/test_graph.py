@@ -205,3 +205,11 @@ async def test_custom_stream_events(graph, fake_llm: FakeLLM):
     assert tokens == [{"type": "token", "agent": "general", "text": "您好！"}]
     routes = [c["supervisor"]["route"] for m, c in events if m == "updates" and "supervisor" in c]
     assert routes[0]["agent"] == "general"
+
+
+async def test_unexpected_llm_exception_still_ends_turn_with_a_reply(graph, fake_llm: FakeLLM):
+    fake_llm.route("inquiry").reply("inquiry", RuntimeError("something unforeseen"))
+    state = await run(graph, "I have a headache")
+    last = render_for_ui(state["messages"], state["message_meta"])[-1]
+    assert last["kind"] == "fallback" and last["role"] == "assistant"
+    assert_parallel(state)

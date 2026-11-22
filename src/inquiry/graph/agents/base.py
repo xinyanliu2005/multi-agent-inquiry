@@ -28,7 +28,7 @@ from inquiry.graph.state import GraphBuilder, InquiryState, RunContext, add_mess
 from inquiry.llm.client import LLMClient, LLMError
 from inquiry.llm.history import last_user_text, render_for_agent
 from inquiry.safety import templates
-from inquiry.tools.base import Decision, Tool, ToolContext, ToolResult
+from inquiry.tools.base import Decision, Tool, ToolContext, ToolResult, ToolServices
 
 log = logging.getLogger(__name__)
 
@@ -38,6 +38,9 @@ class AgentConfig:
     name: LLMRole
     system_prompt: str  # frozen constant (invariant 2)
     tools: tuple[Tool, ...]  # what this agent may EXECUTE
+    # If set, the agent's first model call in a turn MUST call one of these tools
+    # (Gemini function-calling mode ANY), e.g. look something up before answering.
+    must_start_with: tuple[str, ...] = ()
     declarations: tuple[dict[str, Any], ...] = field(init=False)
 
     def __post_init__(self) -> None:
@@ -68,6 +71,16 @@ def call_key(index: int, call: dict[str, Any]) -> str:
     return str(call.get("id") or f"#{index}")
 
 
+def acted_this_turn(state: InquiryState, agent: str) -> bool:
+    """Has `agent` already produced a model message since the patient's last message?"""
+    for meta in reversed(state.get("message_meta", [])):
+        if meta.get("kind") == "user":
+            return False
+        if meta.get("agent") == agent and meta.get("kind") == "model":
+            return True
+    return False
+
+
 def next_step(state: InquiryState) -> Literal["tools", "confirm", "done"]:
     finish = state.get("last_finish")
     return finish if finish in ("tools", "confirm") else "done"
@@ -79,6 +92,7 @@ def add_agent(
     llm: LLMClient,
     settings: Settings,
     declarations: tuple[dict[str, Any], ...] | None = None,
+    services: ToolServices | None = None,
 ) -> None:
     """`declarations` are the tools DECLARED to the model (all specialists' tools in
     "shared" mode); `cfg.tools` are the tools this agent may EXECUTE."""
@@ -97,6 +111,10 @@ def add_agent(
         writer = runtime.stream_writer
         user_text = last_user_text(state.get("message_meta", []))
         over_budget = state.get("tool_rounds", 0) >= settings.max_tool_rounds
+        tool_mode: Literal["AUTO", "NONE", "ANY"] = "NONE" if over_budget else "AUTO"
+        allowed: tuple[str, ...] = ()
+        if cfg.must_start_with and not over_budget and not acted_this_turn(state, cfg.name):
+            tool_mode, allowed = "ANY", cfg.must_start_with
 
         def canned(kind: str, event: str) -> dict[str, Any]:
             text = templates.fallback(
@@ -115,12 +133,17 @@ def add_agent(
                 tools=declared,
                 contents=render_for_agent(state.get("messages", [])),
                 thinking=settings.thinking_for(cfg.name),
-                tool_mode="NONE" if over_budget else "AUTO",
+                tool_mode=tool_mode,
+                allowed_tools=allowed,
                 on_text=lambda t: writer({"type": "token", "agent": cfg.name, "text": t}),
             )
         except LLMError as e:
             log.warning("agent=%s llm error kind=%s", cfg.name, e.kind)
             return canned(e.kind, "error")
+        except Exception:
+            # Last resort: every turn must still end with a model message (invariant 14).
+            log.exception("agent=%s unexpected LLM failure", cfg.name)
+            return canned("unavailable", "error")
 
         if turn.outcome in ("blocked", "error"):
             # Partial output (if any) is discarded, never persisted; the UI is told to
@@ -151,7 +174,7 @@ def add_agent(
             if tool is None or not tool.needs_confirmation or args is None:
                 continue  # invalid/unknown calls are reported by run_tools instead
             key = call_key(i, call)
-            ctx = ToolContext(state=state, runtime=runtime, call_key=key)
+            ctx = ToolContext(state=state, runtime=runtime, call_key=key, services=services)
             pre = await tool.precheck(args, ctx) if tool.precheck else None
             if pre is not None:
                 decisions[key] = pre
@@ -184,7 +207,11 @@ def add_agent(
                     result = ToolResult(error=f"Invalid arguments: {e.errors(include_url=False)}")
                 else:
                     ctx = ToolContext(
-                        state=state, runtime=runtime, call_key=key, decision=decisions.get(key)
+                        state=state,
+                        runtime=runtime,
+                        call_key=key,
+                        decision=decisions.get(key),
+                        services=services,
                     )
                     try:
                         result = await tool.handler(args, ctx)

@@ -85,9 +85,15 @@ async def chat(session_id: uuid.UUID, body: ChatIn, deps: Deps, user: User) -> S
     snapshot = await deps.graph.aget_state(thread(session_id))
     if snapshot.interrupts:
         raise HTTPException(409, "a confirmation is pending; answer it first")
-    graph_input = {
-        "turn_input": {"text": body.text, "attachments": [str(a) for a in body.attachments]}
-    }
+    attachments = []
+    for doc_id in dict.fromkeys(body.attachments):  # dedupe, keep order
+        doc = await deps.documents.get(user, doc_id)
+        if doc is None:
+            raise HTTPException(404, "attached document not found")
+        if doc.status != "ready":
+            raise HTTPException(409, f"'{doc.filename}' is not ready yet (status: {doc.status})")
+        attachments.append({"id": str(doc.id), "filename": doc.filename, "pages": doc.pages or 0})
+    graph_input = {"turn_input": {"text": body.text, "attachments": attachments}}
     return await _run(deps, user, session_id, graph_input, _title_from(body.text))
 
 

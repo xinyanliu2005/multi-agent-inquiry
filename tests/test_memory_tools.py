@@ -172,7 +172,11 @@ async def test_shared_mode_declares_the_same_tools_to_every_agent(graph, fake_ll
     fake_llm.reply("knowledge", text_turn("Answer."))
     await run(graph, turn_input("what is asthma"))
     names = [[t["name"] for t in c["tools"]] for c in fake_llm.calls if "tools" in c]
-    assert names[0] == names[1] == ["handoff", "save_patient_info", "search_medlineplus"]
+    assert (
+        names[0]
+        == names[1]
+        == ["handoff", "save_patient_info", "search_medlineplus", "get_report", "ask_report"]
+    )
 
 
 async def test_per_agent_mode_declares_only_own_tools(fake_llm: FakeLLM, settings):

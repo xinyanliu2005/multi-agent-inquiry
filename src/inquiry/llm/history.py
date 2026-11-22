@@ -73,7 +73,10 @@ def render_for_ui(
     out: list[dict[str, Any]] = []
     for content, m in zip(messages, meta, strict=True):
         if m.get("kind") == "user":
-            out.append({"role": "user", "text": m.get("text") or ""})
+            item: dict[str, Any] = {"role": "user", "text": m.get("text") or ""}
+            if m.get("attachments"):
+                item["attachments"] = m["attachments"]
+            out.append(item)
         elif content.get("role") == "model":
             text = model_text(content)
             if text:

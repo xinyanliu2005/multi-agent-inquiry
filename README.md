@@ -5,7 +5,7 @@
 > Not a medical device. It triages, explains, and refers; it never diagnoses or prescribes.
 > **Use synthetic data only with a free-tier Gemini key**: Google may use free-tier prompts to improve its products.
 
-![Patient Assistant: consent prompt](docs/images/ui-consent.png)
+![Patient Assistant: AI Results Guide explaining a lab report](docs/images/ui-report.png)
 
 ## Quickstart
 
@@ -20,12 +20,13 @@ uv run streamlit run frontend/app.py             # http://localhost:8501
 
 Open http://localhost:8501, pick an example prompt or type your own. Things to try:
 
-- **Symptom check:** "I've had a headache and a mild fever for two days." The *Symptom check* desk lights up and asks follow-up questions.
+- **AI Care Navigator:** "I've had a headache and a mild fever for two days." It asks follow-up questions and tells you where to get care.
 - **Memory with consent:** "I'm allergic to penicillin." A card asks before saving; it then appears under *What I remember*, and new conversations know it.
-- **Medical question:** "What is asthma?" The answer cites MedlinePlus.
+- **AI Health Librarian:** "What is asthma?" The answer cites MedlinePlus.
+- **AI Results Guide:** click **+** in the message box, attach a lab report PDF (try the synthetic one: `uv run python -c "import sys; sys.path.insert(0,'tests'); from pdfgen import *; open('sample_cbc.pdf','wb').write(make_pdf(CBC_REPORT))"`), and send. Abnormal values are explained with page numbers.
 - **Emergency:** "My dad's face is drooping and his speech is slurred." Instant emergency guidance, no AI call.
 
-Tests: `uv run pytest` (no network), `uv run pytest -m integration` (needs the db), `uv run pytest -m live` (real Gemini API).
+Tests: `uv run pytest` (no network), `uv run pytest -m integration` (needs the db), `uv run pytest -m live` (real Gemini API). Evals: `uv run python evals/run_routing.py`, `uv run python evals/run_extraction.py`.
 
 ## Docs
 

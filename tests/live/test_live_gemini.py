@@ -129,3 +129,31 @@ async def test_history_with_undeclared_function_call_is_accepted(llm: GeminiClie
         on_text=lambda _: None,
     )
     assert second.outcome == "ok", "keep TOOL_DECLARATIONS=shared"
+
+
+async def test_files_api_upload_and_report_extraction(llm: GeminiClient):
+    """Real Files API upload + structured extraction of a SYNTHETIC CBC report."""
+    from inquiry.documents.pipeline import EXTRACTION_PROMPT
+    from inquiry.documents.schema import MedicalReport
+    from pdfgen import CBC_REPORT, make_pdf
+
+    uploaded = await llm.upload_file(
+        data=make_pdf(CBC_REPORT), mime_type="application/pdf", display_name="live-test-cbc"
+    )
+    try:
+        report = await llm.generate_json(
+            label="live-extraction",
+            model=S.model_for("extraction"),
+            system=EXTRACTION_PROMPT,
+            contents=[
+                {"role": "user", "parts": [uploaded.part(), {"text": "Extract this report."}]}
+            ],
+            schema=MedicalReport,
+            thinking=S.thinking_for("extraction"),
+        )
+    finally:
+        await llm.delete_file(uploaded.name)
+    flags = {r.name.lower(): r.flag for r in report.lab_results}
+    assert report.is_medical_report
+    assert any("white" in n and f == "high" for n, f in flags.items()), flags
+    assert any("hemoglobin" in n and f == "low" for n, f in flags.items()), flags

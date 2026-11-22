@@ -121,3 +121,19 @@ async def test_knowledge_agent_gets_results_as_function_response(graph, fake_llm
         "search_medlineplus"
     )
     assert "asthma.html" not in second_call["system"]
+
+
+async def test_librarian_must_search_or_hand_off_before_answering(graph, fake_llm: FakeLLM):
+    """Seen live: a fallback model answered without searching. The first call of the turn
+    now forces a tool call (Gemini mode ANY) limited to search_medlineplus / handoff."""
+    mock(lambda r: httpx.Response(200, text=SAMPLE))
+    fake_llm.route("knowledge").reply(
+        "knowledge",
+        call_turn("search_medlineplus", {"query": "asthma"}),
+        text_turn("Asthma is ... Sources: [Asthma](https://medlineplus.gov/asthma.html)"),
+    )
+    await graph.ainvoke(turn_input("what is asthma?"), cfg(), context=ctx())
+    first, second = fake_llm.calls_for("knowledge")
+    assert first["tool_mode"] == "ANY"
+    assert first["allowed_tools"] == ["search_medlineplus", "handoff"]
+    assert second["tool_mode"] == "AUTO" and second["allowed_tools"] == []

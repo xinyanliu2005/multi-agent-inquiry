@@ -9,6 +9,7 @@ from typing import Annotated, Any
 from fastapi import Depends, Header, HTTPException, Request
 
 from inquiry.config import Settings
+from inquiry.db.documents import DocumentRepo
 from inquiry.db.sessions import SessionRepo
 
 _USER_ID = re.compile(r"^[A-Za-z0-9_.@-]{1,64}$")
@@ -19,6 +20,7 @@ class AppDeps:
     settings: Settings
     graph: Any  # CompiledStateGraph
     sessions: SessionRepo
+    documents: DocumentRepo
     checkpointer: Any
     store: Any  # AsyncPostgresStore (long-term memory)
     pool: Any

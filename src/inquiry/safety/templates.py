@@ -12,14 +12,14 @@ def is_chinese(text: str) -> bool:
 
 
 _ZH_DEFAULT = (
-    "⚠️ 您描述的情况可能是紧急状况。\n\n"
+    "您描述的情况可能是紧急状况。\n\n"
     "**请立即拨打急救电话 {emergency}**，或尽快前往最近的医院急诊科。\n\n"
     "在等待救援时：尽量保持冷静，不要独处，不要自行驾车去医院；如症状加重，请再次拨打 {emergency}。\n\n"
     "我是 AI 助手，无法替代医生的现场评估。如果您只是想了解相关知识、并没有正在经历这些症状，"
     "请告诉我，我会继续为您解答。"
 )
 _ZH_POISONING = (
-    "⚠️ 误服或过量服用药物/毒物可能危及生命。\n\n"
+    "误服或过量服用药物/毒物可能危及生命。\n\n"
     "**请立即拨打急救电话 {emergency}**，或尽快前往最近的医院急诊科。\n\n"
     "如果可以，请带上药瓶、包装或剩余物品；在医生指导前不要自行催吐。\n\n"
     "如果这与想伤害自己有关，也可以拨打全国心理援助热线 **{crisis}**。"
@@ -33,7 +33,7 @@ _ZH_SELF_HARM = (
 )
 
 _EN_DEFAULT = (
-    "⚠️ What you describe may be a medical emergency.\n\n"
+    "What you describe may be a medical emergency.\n\n"
     "**Call {emergency} now**, or go to the nearest emergency department.\n\n"
     "While you wait: stay as calm as you can, don't stay alone, and don't drive yourself. "
     "If symptoms get worse, call {emergency} again.\n\n"
@@ -41,7 +41,7 @@ _EN_DEFAULT = (
     "information rather than experiencing this now, tell me and I'll continue."
 )
 _EN_POISONING = (
-    "⚠️ Swallowing a poison or too much medication can be life-threatening.\n\n"
+    "Swallowing a poison or too much medication can be life-threatening.\n\n"
     "**Call {emergency} now**, or go to the nearest emergency department.\n\n"
     "If you can, bring the bottle or packaging. Don't make yourself vomit unless a "
     "clinician tells you to.\n\n"

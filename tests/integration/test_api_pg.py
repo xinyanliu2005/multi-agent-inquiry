@@ -21,6 +21,7 @@ import pytest
 from conftest import FakeLLM, call_turn, text_turn
 from inquiry.api.main import create_app
 from inquiry.config import Settings
+from inquiry.llm.client import LLMError
 
 pytestmark = pytest.mark.integration
 
@@ -260,3 +261,115 @@ async def test_consent_resume_and_profile_api_end_to_end():
         assert (await c.delete("/api/me/profile/allergies", headers=hdr)).status_code == 204
         assert (await c.delete("/api/me/profile/allergies", headers=hdr)).status_code == 404
         assert (await c.get("/api/me/profile", headers=hdr)).json() == []
+
+
+async def wait_document(c: httpx.AsyncClient, doc_id: str, hdr: dict[str, str]) -> dict[str, Any]:
+    for _ in range(50):
+        body = (await c.get(f"/api/documents/{doc_id}", headers=hdr)).json()
+        if body["status"] != "processing":
+            return body
+        await asyncio.sleep(0.05)
+    raise AssertionError("document still processing")
+
+
+async def test_report_upload_extraction_chat_and_cleanup():
+    """Upload PDF → background extraction → attach to chat → Results Guide → delete."""
+    from pdfgen import CBC_REPORT, make_pdf
+    from test_documents import CBC_EXTRACTION
+
+    u = user()
+    hdr = {"X-User-Id": u}
+    llm = FakeLLM()
+    llm.extractions.append(CBC_EXTRACTION)
+    async with running_app(llm) as c:
+        sid = (await c.post("/api/sessions", json={}, headers=hdr)).json()["id"]
+        pdf = make_pdf(CBC_REPORT)
+        r = await c.post(
+            "/api/documents",
+            headers=hdr,
+            data={"session_id": sid},
+            files={"file": ("CBC results.pdf", pdf, "application/pdf")},
+        )
+        assert r.status_code == 202, r.text
+        doc = r.json()
+        assert doc["status"] == "processing" and doc["pages"] == 2
+        ready = await wait_document(c, doc["id"], hdr)
+        assert ready["status"] == "ready"
+        assert ready["extraction"]["lab_results"][0]["flag"] == "high"
+        assert llm.uploads[0]["display_name"] == f"report-{doc['id']}"
+
+        # Other users can't see it, attach it, or delete it.
+        other = {"X-User-Id": user()}
+        assert (await c.get(f"/api/documents/{doc['id']}", headers=other)).status_code == 404
+        osid = (await c.post("/api/sessions", json={}, headers=other)).json()["id"]
+        r = await c.post(
+            f"/api/sessions/{osid}/chat",
+            headers=other,
+            json={"text": "explain", "attachments": [doc["id"]]},
+        )
+        assert r.status_code == 404
+
+        llm.reply(
+            "report",
+            call_turn("get_report", {"document_id": doc["id"]}),
+            text_turn("WBC is 11.8 (p. 1), above the range."),
+        )
+        r = await c.post(
+            f"/api/sessions/{sid}/chat",
+            headers=hdr,
+            json={"text": "Please explain my report.", "attachments": [doc["id"]]},
+        )
+        events = parse_sse(r.text)
+        await wait_idle(c)
+        assert (
+            "route",
+            {"agent": "report", "risk_level": "unknown", "reason": "attachment"},
+        ) in events
+        got = (await c.get(f"/api/sessions/{sid}", headers=hdr)).json()
+        assert got["messages"][0]["attachments"] == [
+            {"id": doc["id"], "filename": "CBC results.pdf"}
+        ]
+        assert got["messages"][-1]["text"].startswith("WBC is 11.8")
+
+        # Deleting the session removes the document, its upload and its extraction.
+        assert (await c.delete(f"/api/sessions/{sid}", headers=hdr)).status_code == 204
+        assert (await c.get(f"/api/documents/{doc['id']}", headers=hdr)).status_code == 404
+        assert llm.deleted == ["files/f1"]
+    with psycopg.connect(DB_URL) as conn:
+        n = conn.execute("SELECT count(*) FROM documents WHERE id = %s", (doc["id"],)).fetchone()
+        assert n is not None and n[0] == 0
+
+
+async def test_upload_validation_and_unready_attachments():
+    from pdfgen import make_pdf
+
+    u = user()
+    hdr = {"X-User-Id": u}
+    llm = FakeLLM()
+    llm.extractions.append(LLMError("config", "no key"))
+    async with running_app(llm) as c:
+        r = await c.post(
+            "/api/documents", headers=hdr, files={"file": ("x.png", b"\x89PNG....", "image/png")}
+        )
+        assert r.status_code == 415
+        r = await c.post(
+            "/api/documents",
+            headers=hdr,
+            files={"file": ("big.pdf", make_pdf([["x"]] * 31), "application/pdf")},
+        )
+        assert r.status_code == 413
+        r = await c.post(
+            "/api/documents",
+            headers=hdr,
+            files={"file": ("a.pdf", make_pdf([["x"]]), "application/pdf")},
+        )
+        failed = await wait_document(c, r.json()["id"], hdr)
+        assert failed["status"] == "failed" and "GEMINI_API_KEY" in failed["error"]
+        sid = (await c.post("/api/sessions", json={}, headers=hdr)).json()["id"]
+        r = await c.post(
+            f"/api/sessions/{sid}/chat",
+            headers=hdr,
+            json={"text": "explain", "attachments": [failed["id"]]},
+        )
+        assert r.status_code == 409
+        assert (await c.delete(f"/api/documents/{failed['id']}", headers=hdr)).status_code == 204

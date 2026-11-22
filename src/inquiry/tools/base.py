@@ -9,10 +9,21 @@ from typing import Any
 from langgraph.runtime import Runtime
 from pydantic import BaseModel
 
+from inquiry.config import Settings
+from inquiry.db.documents import DocumentRepo
 from inquiry.graph.state import Decision, InquiryState, RunContext
-from inquiry.llm.client import json_schema_for
+from inquiry.llm.client import LLMClient, json_schema_for
 
-__all__ = ["Decision", "Tool", "ToolContext", "ToolResult"]
+__all__ = ["Decision", "Tool", "ToolContext", "ToolResult", "ToolServices"]
+
+
+@dataclass(frozen=True)
+class ToolServices:
+    """Process-wide dependencies some tools need (wired once in build_graph)."""
+
+    llm: LLMClient
+    settings: Settings
+    documents: DocumentRepo | None = None  # None outside the API (e.g. LangGraph Studio)
 
 
 @dataclass(frozen=True)
@@ -33,6 +44,7 @@ class ToolContext:
     runtime: Runtime[RunContext]
     call_key: str  # stable id of this call within the turn (call id or index)
     decision: Decision | None = None  # only for confirmation-gated tools
+    services: ToolServices | None = None
 
 
 Handler = Callable[[Any, ToolContext], Awaitable[ToolResult]]
