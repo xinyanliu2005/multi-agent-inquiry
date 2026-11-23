@@ -74,11 +74,17 @@ async def load_context(state: InquiryState, runtime: Runtime[RunContext]) -> dic
     if not turn:
         return update  # resume / regenerate: nothing to append
     parts = []
-    if not state.get("context_loaded"):  # first turn: long-term memory rides along
-        context = await render_patient_context(runtime.store, runtime.context.user_id)
+    if not state.get("context_loaded"):  # first turn: the health record rides along
+        context, seen = await render_patient_context(runtime.store, runtime.context.user_id)
         if context:
             parts.append({"text": context})  # "<patient_context>…</patient_context>"
-        update["context_loaded"] = True
+        update |= {"context_loaded": True, "record_seen": seen}
+    else:  # later turns: say which record sections the patient changed since
+        entries = await list_entries(runtime.store, runtime.context.user_id)
+        changed = changed_sections(entries, state.get("record_seen") or {}, session_id)
+        if changed:
+            parts.append({"text": record_update_note(changed)})  # <health_record_updated>
+        update["record_seen"] = record_seen(entries)
     parts.append({"text": turn["text"]})
     return update | add_message(
         {"role": "user", "parts": parts}, agent=None, kind="user", text=turn["text"]
@@ -212,17 +218,17 @@ store = AsyncPostgresStore(
     pool
 )  # Phase 5: index=PostgresIndexConfig(...) with gemini-embedding-001
 
-ns = ("patients", user_id, "profile")
+ns = ("patients", user_id, "profile")  # the health record: one item per entry
 await store.aput(
     ns,
-    "allergies",
-    {"value": "penicillin", "source": "user_stated", "session_id": sid, "updated_at": now_iso()},
+    "allergies-3f9c1a7b20",
+    {"section": "allergies", "text": "penicillin", "source": "patient_entered", ...},
 )
-item = await store.aget(ns, "allergies")
+entries = await store.asearch(ns, limit=200)
 items = await store.asearch(("patients", user_id, "episodes"), limit=3)
 ```
 
-**Two layers working together:** a new session has an empty checkpoint history, but `load_context` pulls the profile and recent episodes from the Store into the first user turn, so the assistant already knows the patient.
+**Two layers working together:** a new session has an empty checkpoint history, but `load_context` pulls the health record and recent episodes from the Store into the first user turn, so the assistant already knows the patient. Within a conversation, the agents read the current record with the `get_health_record` tool, a plain Store read scoped by `runtime.context.user_id`.
 
 ### 2.9 Human-in-the-loop: `interrupt()` and `Command(resume=...)`
 
@@ -283,7 +289,7 @@ A patient writes: *"我这两天一直头痛，还有点发烧"* ("I've had a he
 | 3 | `inquiry` (call_model): Gemini streams follow-up questions (how high is the fever? neck stiffness? sudden or gradual?) | `messages += [model]` (signature intact) | ✓ → SSE `token`… |
 | 4 | no function calls, so `next_step` → END | none | ✓ → SSE `done` |
 
-Next turn: *"38.5度，没有脖子僵硬，对青霉素过敏"* ("38.5°C, no neck stiffness, allergic to penicillin"). The red-flag layer sees "没有脖子僵硬" as negated, so it doesn't fire. The router keeps the turn on `inquiry` (it is a follow-up answer). The agent calls `save_patient_info(allergies, penicillin)`, which leads to `inquiry_confirm`, then `interrupt`. The run pauses with a checkpoint, and the UI asks for consent. On resume the profile is written, the agent continues, and in a **new session next week**, `load_context` already includes the allergy.
+Next turn: *"38.5度，没有脖子僵硬，对青霉素过敏"* ("38.5°C, no neck stiffness, allergic to penicillin"). The red-flag layer sees "没有脖子僵硬" as negated, so it doesn't fire. The router keeps the turn on `inquiry` (it is a follow-up answer). The agent calls `save_patient_info(allergies, penicillin)`, which leads to `inquiry_confirm`, then `interrupt`. The run pauses with a checkpoint, and the UI asks for consent. On resume the allergy is added to the health record, the agent continues, and in a **new session next week**, `load_context` already includes the allergy.
 
 If the server restarts between the interrupt and the user's click, nothing is lost: the resume request lands on any worker, which loads the checkpoint from Postgres and continues.
 

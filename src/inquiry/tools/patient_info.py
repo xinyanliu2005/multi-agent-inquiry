@@ -1,4 +1,6 @@
-"""`save_patient_info`: remember a stable health fact, only with the patient's consent.
+"""`save_patient_info`: add a stable health fact to the patient's health record, only
+with their consent. List sections (allergies, medications, ...) gain an entry; one-value
+sections (age range, sex, pregnancy status) are replaced.
 
 Flow: the model calls it → `{agent}_confirm` runs `precheck` (no side effects) and, unless
 the fact is already on file, `interrupt()`s with `confirm_payload` → the API resumes with
@@ -13,9 +15,12 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from inquiry.memory.long_term import (
     FIELD_LABELS,
+    SINGLE_VALUE,
     ProfileField,
-    get_profile_fact,
-    save_profile_fact,
+    RecordFull,
+    add_entry,
+    list_entries,
+    same_text,
 )
 from inquiry.tools.base import Decision, Tool, ToolContext, ToolResult
 
@@ -37,17 +42,13 @@ class SavePatientInfoArgs(BaseModel):
     )
 
 
-def _same(a: str, b: str) -> bool:
-    return " ".join(a.lower().split()) == " ".join(b.lower().split())
-
-
 async def _precheck(args: Any, ctx: ToolContext) -> Decision | None:
     store = ctx.runtime.store
     if store is None:
         return None
-    existing = await get_profile_fact(store, ctx.runtime.context.user_id, args.field)
-    if existing and _same(str(existing.get("value", "")), args.value):
-        return "unchanged"  # already on file: don't bother the patient again
+    entries = await list_entries(store, ctx.runtime.context.user_id)
+    if any(e.section == args.field and same_text(e.text, args.value) for e in entries):
+        return "unchanged"  # already in the record: don't bother the patient again
     return None
 
 
@@ -74,25 +75,37 @@ async def _save(args: Any, ctx: ToolContext) -> ToolResult:
     store = ctx.runtime.store
     if store is None:
         return ToolResult(error="Memory is not available right now; nothing was saved.")
-    await save_profile_fact(
-        store,
-        ctx.runtime.context.user_id,
-        args.field,
-        args.value,
-        evidence=args.evidence,
-        session_id=ctx.runtime.context.session_id,
+    try:
+        await add_entry(
+            store,
+            ctx.runtime.context.user_id,
+            args.field,
+            args.value,
+            source="patient_confirmed",
+            evidence=args.evidence,
+            session_id=ctx.runtime.context.session_id,
+        )
+    except RecordFull:
+        return ToolResult(
+            error="The patient's health record is full; nothing was saved. They can remove "
+            "old entries on the Health record page."
+        )
+    verb = "Set" if args.field in SINGLE_VALUE else "Added"
+    return ToolResult(
+        output=f"Saved to the health record with the patient's consent. {verb} "
+        f"{label}: {args.value}."
     )
-    return ToolResult(output=f"Saved with the patient's consent: {label} = {args.value}.")
 
 
 SAVE_PATIENT_INFO = Tool(
     name="save_patient_info",
     description=(
-        "Ask to remember a stable health fact the patient clearly stated about THEMSELVES "
-        "(allergies, chronic conditions, regular medications, past surgeries, pregnancy "
-        "status, family history, age range, sex), so future visits can use it. The patient "
-        "is asked to confirm before anything is saved. One fact per call. Never save "
-        "symptoms of the current illness, guesses, or facts about other people."
+        "Ask to add a stable health fact the patient clearly stated about THEMSELVES "
+        "(an allergy, a chronic condition, a regular medication, a past surgery, pregnancy "
+        "status, family history, age range, sex) to their health record, so future visits "
+        "can use it. The patient is asked to confirm before anything is saved. One fact per "
+        "call; a second allergy or medication is a second call, not a replacement. Never "
+        "save symptoms of the current illness, guesses, or facts about other people."
     ),
     args_model=SavePatientInfoArgs,
     handler=_save,

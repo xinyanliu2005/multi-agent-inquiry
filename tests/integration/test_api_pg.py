@@ -198,8 +198,14 @@ async def test_many_concurrent_sessions_share_a_small_pool():
     assert stats["pool_max"] == 3
 
 
-async def test_consent_resume_and_profile_api_end_to_end():
-    """Save → consent prompt → chat blocked → resume → profile API → next session → forget."""
+def record_rows(body: dict[str, Any]) -> list[tuple[str, str, str]]:
+    return [
+        (e["section"], e["text"], e["source"]) for sec in body["sections"] for e in sec["entries"]
+    ]
+
+
+async def test_consent_resume_and_health_record_end_to_end():
+    """Save → consent prompt → chat blocked → resume → record API → next session → forget."""
     u = user()
     save = {"field": "allergies", "value": "penicillin", "evidence": "I'm allergic to penicillin"}
     llm = (
@@ -227,7 +233,7 @@ async def test_consent_resume_and_profile_api_end_to_end():
         ]
         got = (await c.get(f"/api/sessions/{sid}", headers=hdr)).json()
         assert got["pending_interrupts"][0]["field"] == "allergies"
-        assert (await c.get("/api/me/profile", headers=hdr)).json() == []  # not saved yet
+        assert (await c.get("/api/me/record", headers=hdr)).json()["count"] == 0  # not yet
 
         # New messages are refused until the patient answers.
         r = await c.post(f"/api/sessions/{sid}/chat", json={"text": "hello"}, headers=hdr)
@@ -240,15 +246,16 @@ async def test_consent_resume_and_profile_api_end_to_end():
         assert "".join(d["text"] for e, d in resumed if e == "token") == "Noted. How long?"
         assert resumed[-1][0] == "done"
 
-        profile = (await c.get("/api/me/profile", headers=hdr)).json()
-        assert [(p["field"], p["label"], p["value"], p["source"]) for p in profile] == [
-            ("allergies", "Allergies", "penicillin", "patient_confirmed")
-        ]
+        rec = (await c.get("/api/me/record", headers=hdr)).json()
+        assert record_rows(rec) == [("allergies", "penicillin", "patient_confirmed")]
+        entry_id = rec["sections"][3]["entries"][0]["id"]
         r = await c.post(f"/api/sessions/{sid}/resume", json={"approved": True}, headers=hdr)
         assert r.status_code == 409  # nothing pending any more
 
         # Another user can't see it.
-        assert (await c.get("/api/me/profile", headers={"X-User-Id": user()})).json() == []
+        other = {"X-User-Id": user()}
+        assert (await c.get("/api/me/record", headers=other)).json()["count"] == 0
+        assert (await c.delete(f"/api/me/record/{entry_id}", headers=other)).status_code == 404
 
         # A brand-new session starts with the remembered fact.
         llm.route("inquiry").reply("inquiry", text_turn("Welcome back."))
@@ -258,9 +265,65 @@ async def test_consent_resume_and_profile_api_end_to_end():
         first = llm.calls_for("inquiry")[-1]["contents"][0]["parts"][0]["text"]
         assert first.startswith("<patient_context>") and "penicillin" in first
 
-        assert (await c.delete("/api/me/profile/allergies", headers=hdr)).status_code == 204
-        assert (await c.delete("/api/me/profile/allergies", headers=hdr)).status_code == 404
-        assert (await c.get("/api/me/profile", headers=hdr)).json() == []
+        url = f"/api/me/record/{entry_id}"
+        assert (await c.delete(url, headers=hdr)).status_code == 204
+        assert (await c.delete(url, headers=hdr)).status_code == 404
+        assert (await c.get("/api/me/record", headers=hdr)).json()["count"] == 0
+
+
+async def test_health_record_page_api():
+    """What the Health record page does: add, replace a one-value section, edit, validate,
+    remove everything. Patient-typed entries reach the next conversation."""
+    u, llm = user(), FakeLLM()
+    hdr = {"X-User-Id": u}
+    async with running_app(llm) as c:
+        add = c.post
+        r = await add(
+            "/api/me/record", json={"section": "medications", "text": " metformin "}, headers=hdr
+        )
+        assert r.status_code == 201 and r.json()["text"] == "metformin"
+        med = r.json()
+        assert med["source"] == "patient_entered" and med["label"] == "Current medications"
+        for text in ("30-39", "40-49"):
+            r = await add(
+                "/api/me/record", json={"section": "age_range", "text": text}, headers=hdr
+            )
+            assert r.status_code == 201 and r.json()["id"] == "age_range"
+        r = await c.patch(
+            f"/api/me/record/{med['id']}", json={"text": "metformin 500 mg"}, headers=hdr
+        )
+        assert r.status_code == 200 and r.json()["created_at"] == med["created_at"]
+
+        rec = (await c.get("/api/me/record", headers=hdr)).json()
+        assert [s["section"] for s in rec["sections"]][:3] == [
+            "age_range",
+            "sex",
+            "pregnancy_status",
+        ]
+        assert rec["sections"][0]["single"] and not rec["sections"][3]["single"]
+        assert record_rows(rec) == [
+            ("age_range", "40-49", "patient_entered"),
+            ("medications", "metformin 500 mg", "patient_entered"),
+        ]
+
+        for bad in (
+            {"section": "favorite_color", "text": "green"},
+            {"section": "notes", "text": "   "},
+            {"section": "notes", "text": "x" * 301},
+        ):
+            assert (await add("/api/me/record", json=bad, headers=hdr)).status_code == 422
+        r = await c.patch("/api/me/record/missing", json={"text": "x"}, headers=hdr)
+        assert r.status_code == 404
+
+        llm.route("inquiry").reply("inquiry", text_turn("Hello."))
+        sid = (await c.post("/api/sessions", json={}, headers=hdr)).json()["id"]
+        await chat(c, sid, "hi", u)
+        await wait_idle(c)
+        first = llm.calls_for("inquiry")[-1]["contents"][0]["parts"][0]["text"]
+        assert "Current medications: metformin 500 mg" in first and "Age range: 40-49" in first
+
+        assert (await c.delete("/api/me/record", headers=hdr)).status_code == 204
+        assert (await c.get("/api/me/record", headers=hdr)).json()["count"] == 0
 
 
 async def wait_document(c: httpx.AsyncClient, doc_id: str, hdr: dict[str, str]) -> dict[str, Any]:

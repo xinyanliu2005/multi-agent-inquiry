@@ -21,7 +21,8 @@ uv run streamlit run frontend/app.py             # http://localhost:8501
 Open http://localhost:8501, pick an example prompt or type your own. Things to try:
 
 - **AI Care Navigator:** "I've had a headache and a mild fever for two days." It asks follow-up questions and tells you where to get care.
-- **Memory with consent:** "I'm allergic to penicillin." A card asks before saving; it then appears under *What I remember*, and new conversations know it.
+- **Health record:** open *Your health record* in the sidebar and add an allergy or a medication. Every new conversation starts with it, and if you change it mid-conversation the agent fetches the update (`get_health_record`). Try adding "Ibuprofen (hives)" and asking what to take for a headache.
+- **Memory with consent:** "I'm allergic to penicillin." A card asks before saving; the fact then appears in your health record as "From a conversation".
 - **AI Health Librarian:** "What is asthma?" The answer cites MedlinePlus.
 - **AI Results Guide:** click **+** in the message box, attach a lab report PDF (try the synthetic one: `uv run python -c "import sys; sys.path.insert(0,'tests'); from pdfgen import *; open('sample_cbc.pdf','wb').write(make_pdf(CBC_REPORT))"`), and send. Abnormal values are explained with page numbers.
 - **Emergency:** "My dad's face is drooping and his speech is slurred." Instant emergency guidance, no AI call.

@@ -122,10 +122,10 @@ flowchart TD
 | Agent | Responsibility | Tools | Model / thinking | Output style |
 |---|---|---|---|---|
 | **supervisor** | Classify the turn and pick one specialist, plus a risk level | none (structured output) | `gemini-3.5-flash-lite` / low | `{agent, risk_level, reason}` |
-| **inquiry** · *AI Care Navigator* | Collect symptoms step by step, assess urgency, recommend a department | `save_patient_info`, `handoff` | `gemini-3.8-flash` / medium | One or two focused follow-up questions per turn, then a structured summary and department suggestion |
-| **knowledge** · *AI Health Librarian* | General medical knowledge questions | `search_medlineplus`, `handoff` | `gemini-3.8-flash` / medium | Plain-language answer citing the MedlinePlus pages it used |
-| **report** · *AI Results Guide* | Explain reports: abnormal values, what they generally mean, what to ask the doctor | `get_report`, `ask_report`, `save_patient_info`, `handoff` | `gemini-3.8-flash` / medium | Walkthrough of flagged values with page references |
-| **general** · *AI Front Desk* | Greetings, how to use the service, hospital FAQ, off-topic, fallback route | `handoff` | `gemini-3.8-flash` / low | Short and friendly. Steers medical questions back through handoff. |
+| **inquiry** · *AI Care Navigator* | Collect symptoms step by step, assess urgency, recommend a department | `save_patient_info`, `get_health_record`, `handoff` | `gemini-3.8-flash` / medium | One or two focused follow-up questions per turn, then a structured summary and department suggestion |
+| **knowledge** · *AI Health Librarian* | General medical knowledge questions | `search_medlineplus`, `get_health_record`, `handoff` | `gemini-3.8-flash` / medium | Plain-language answer citing the MedlinePlus pages it used |
+| **report** · *AI Results Guide* | Explain reports: abnormal values, what they generally mean, what to ask the doctor | `get_report`, `ask_report`, `save_patient_info`, `get_health_record`, `handoff` | `gemini-3.8-flash` / medium | Walkthrough of flagged values with page references |
+| **general** · *AI Front Desk* | Greetings, how to use the service, hospital FAQ, off-topic, fallback route, "what's in my record?" | `get_health_record`, `handoff` | `gemini-3.8-flash` / low | Short and friendly. Steers medical questions back through handoff. |
 | **emergency** | Immediate safety response | none | n/a | Fixed, localized template (911 / nearest ER / crisis line 988 by default) |
 
 Patient-facing names are AI care-team roles, never licensed titles ("doctor", "nurse"): California AB 489 (in force 2026-01-01) prohibits AI from implying a healthcare license. These are the tools each agent may *execute*. With `TOOL_DECLARATIONS=shared` (default) every specialist *declares* all of them (§7). Model and thinking level are per-agent env settings (`MODEL_<AGENT>`, `THINKING_<AGENT>`).
@@ -203,7 +203,9 @@ class InquiryState(TypedDict, total=False):  # checkpointed
     hops: int  # reset each turn by load_context
     tool_rounds: int  # reset each turn by load_context
     handoff_reason: str | None
+    confirmations: dict[str, Decision] | None  # consent answers for the last model turn
     context_loaded: bool  # long-term memory injected for this thread?
+    record_seen: dict[str, list[str]]  # health record entries this thread has seen
     pending_attachments: list[str]  # document ids for this turn
 ```
 
@@ -221,9 +223,9 @@ class InquiryState(TypedDict, total=False):  # checkpointed
 |---|---|---|
 | Component | `AsyncPostgresSaver` (checkpointer) | `AsyncPostgresStore` |
 | Scope | One thread (= one session) | One user, across all sessions |
-| Holds | Full `InquiryState` snapshot after every graph step | Curated facts: profile, report extractions, episode summaries |
-| Written by | LangGraph automatically | Tools (`save_patient_info`), document pipeline, end-of-session summarizer |
-| Read by | LangGraph automatically, plus session APIs (history, fork) | `load_context` node, `get_report` tool, profile API |
+| Holds | Full `InquiryState` snapshot after every graph step | The patient's health record, report extractions, episode summaries |
+| Written by | LangGraph automatically | The patient (Health record page), `save_patient_info` (with consent), document pipeline, end-of-session summarizer |
+| Read by | LangGraph automatically, plus session APIs (history, fork) | `load_context` node, `get_health_record` and `get_report` tools, record API |
 | Enables | Multi-turn context, crash recovery, resume, history, time-travel/fork, `interrupt()` | Personalization ("you mentioned a penicillin allergy last time"), report recall |
 | Retention | Until session deleted (optionally `aprune` old checkpoints) | Until user deletes, with optional `TTLConfig` on episodes |
 
@@ -231,19 +233,20 @@ class InquiryState(TypedDict, total=False):  # checkpointed
 
 | Namespace | Key | Value |
 |---|---|---|
-| `("patients", user_id, "profile")` | field name, e.g. `allergies` | `{value, source, session_id, updated_at}` |
+| `("patients", user_id, "profile")` (the health record) | section for one-value sections (`sex`), else `<section>-<10 hex>` | `{section, text, source, evidence?, session_id?, created_at, updated_at}` |
 | `("patients", user_id, "reports")` | document id | `{filename, report_type, date, extraction: MedicalReport, summary}` |
 | `("patients", user_id, "episodes")` | thread id | `{summary, chief_complaint, triage_level, department, ended_at}` |
 
-Semantic search over episodes (pgvector, `PostgresIndexConfig`) is planned for Phase 5 using `gemini-embedding-001`, which is free on the Gemini API free tier. That resolves the old "no embeddings endpoint" problem.
+Items written before the health record existed (`{value, ...}` keyed by field) are read as entries of that field, so no migration was needed. Semantic search over the record and episodes (pgvector, `PostgresIndexConfig`) is planned for Phase 5 using `gemini-embedding-001`, which is free on the Gemini API free tier. That resolves the old "no embeddings endpoint" problem.
 
 ### 5.2 How memory reaches the model (cache-safe)
 
 Memory is **never** templated into the system instruction. That would change the prompt every session and defeat implicit caching (invariant 2). Instead:
 
-1. On the first turn of a thread, `load_context` reads the profile and the last few episodes, and puts them in a `<patient_context>…</patient_context>` text part **ahead of the user's text in the same user `Content`**. It then sets `context_loaded = True`. Gemini has no system role inside `contents`, and a separate user message would break alternation. The tag and the instruction to treat it as data keep it from acting like instructions.
-2. Updates during the session are already visible in history, because the `save_patient_info` function call and response are part of the transcript.
-3. A new session picks up everything at its own step 1.
+1. On the first turn of a thread, `load_context` reads the health record and the last few episodes, and puts them in a `<patient_context>…</patient_context>` text part **ahead of the user's text in the same user `Content`** (record capped at 6,000 characters). It then sets `context_loaded = True` and remembers which entries it showed (`record_seen`). Gemini has no system role inside `contents`, and a separate user message would break alternation. The tag and the instruction to treat it as data keep it from acting like instructions.
+2. Saves made in the conversation (consent card) are already visible in history, because the `save_patient_info` call and response are part of the transcript.
+3. Edits the patient makes on the Health record page mid-conversation are not. On every later turn `load_context` compares the record with `record_seen`; if the patient added, edited, or removed entries (the conversation's own saves don't count), it adds a `<health_record_updated>` part naming the changed sections. The agent then calls `get_health_record` for the current version. The note costs nothing when nothing changed, and history stays append-only.
+4. A new session picks up everything at its own step 1.
 
 The UI never shows the context part; it renders `message_meta.text`.
 
@@ -252,8 +255,16 @@ The UI never shows the context part; it renders `message_meta.text`.
 1. The model calls `save_patient_info({field, value, evidence})`. The schema has no user id, and `extra="forbid"` rejects one.
 2. `{agent}_confirm` checks whether the same value is already on file (if so: `unchanged`, no prompt). Otherwise it calls `interrupt({"type": "confirm_save", "field", "label", "value", "agent", "call"})`. The run pauses and checkpoints, and the SSE stream emits `interrupt`.
 3. The UI replaces the input with a consent card ("Remember this for future visits? Allergies: penicillin", buttons **Remember** / **Don't remember**). `/chat` returns 409 until it's answered, and `GET /api/sessions/{id}` returns `pending_interrupts`, so the card survives a refresh.
-4. `POST /api/sessions/{id}/resume {approved}` resumes with `Command(resume=approved)`. `run_tools` writes `{value, source: "patient_confirmed", evidence, session_id, updated_at}` on approval, or tells the model the patient declined (and not to ask again this session).
-5. `GET /api/me/profile` lists what's remembered, and `DELETE /api/me/profile/{field}` / `DELETE /api/me/profile` forget it. The UI shows this as "What I remember" with a **Forget** button per fact.
+4. `POST /api/sessions/{id}/resume {approved}` resumes with `Command(resume=approved)`. `run_tools` adds an entry `{section, text, source: "patient_confirmed", evidence, session_id, ...}` on approval (one-value sections are replaced, list sections gain an entry), or tells the model the patient declined (and not to ask again this session).
+5. Everything saved this way appears on the patient's Health record page, labeled "From a conversation", where it can be edited or removed (§5.4).
+
+### 5.4 The health record
+
+Patients keep their own record: "About you" (age range, sex, pregnancy status; one value each) and lists of allergies, conditions, current medications, past surgeries, family history, and other notes. They type entries on the Health record page (`source: "patient_entered"`), and facts they confirm in a conversation land there too (`patient_confirmed`). Editing an entry makes it patient-entered. The record holds at most 100 entries of ≤ 300 characters, each cleaned to one line.
+
+The agents read it two ways: a full copy at the start of each conversation (§5.2), so safety-relevant facts like allergies are in context even on the lighter fallback model, and `get_health_record` for the current version when the record changed or the answer depends on it. This is retrieval by tool call, not by embeddings. A record is small, so returning it whole (optionally filtered by section) is more reliable than similarity search. Embedding search becomes worthwhile once free-text notes and episode summaries accumulate (Phase 5).
+
+Record text is patient-typed, so it is treated as data: it only ever appears inside tags or function responses, `<` and `>` are neutralized so an entry can't close a tag, and it never reaches a system instruction.
 
 ---
 
@@ -300,7 +311,8 @@ Ownership check: every session endpoint verifies `sessions.user_id == auth user`
 | Tool | Kind | Agents | Notes | Status |
 |---|---|---|---|---|
 | `handoff` | function | all specialists | `{reason}` → back to the supervisor | ✓ |
-| `save_patient_info` | function | inquiry, report | `{field: enum[...], value, evidence}`. Consent via `interrupt()` (§5.3). Namespace from `runtime.context.user_id` | ✓ |
+| `save_patient_info` | function | inquiry, report | `{field: enum[...], value, evidence}` → adds a health record entry. Consent via `interrupt()` (§5.3). Namespace from `runtime.context.user_id` | ✓ |
+| `get_health_record` | function | all specialists | `{sections: [...]}` (empty = all) → the caller's record as compact text (§5.4). Read-only | ✓ |
 | `search_medlineplus` | function (client-side) | knowledge | `{query}` (English terms) → up to 3 MedlinePlus health topics `{title, url, source, summary}`. See below | ✓ |
 | `get_report` | function | report | `{document_id}` → extraction from the store, ownership-checked | ✓ |
 | `ask_report` | function | report | `{document_id, question}` → stateless sub-call with the PDF (re-uploaded if expired), returns text with page refs | ✓ |
@@ -481,7 +493,10 @@ async def lifespan(app: FastAPI):
 | GET | `/api/documents` | The user's documents | ✓ |
 | GET | `/api/documents/{id}` | Status, error, extraction | ✓ |
 | DELETE | `/api/documents/{id}` | Remove PDF, Files API upload, extraction | ✓ |
-| GET / DELETE | `/api/me/profile[/{field}]` | View and delete long-term memory | ✓ |
+| GET | `/api/me/record` | The health record: every section in display order with its entries | ✓ |
+| POST | `/api/me/record` | Add `{section, text}` (one-value sections are replaced; 409 when full) | ✓ |
+| PATCH / DELETE | `/api/me/record/{entry_id}` | Edit `{text}` / remove one entry | ✓ |
+| DELETE | `/api/me/record` | Remove the whole record | ✓ |
 | GET | `/healthz` | DB + pool stats + whether the LLM is configured | ✓ |
 
 Auth in the MVP is the dev header `X-User-Id`, mapped to `user_id` and replaced by JWT in Phase 6. `user_id` reaches the graph only through `RunContext`.
@@ -495,7 +510,7 @@ Auth in the MVP is the dev header `X-User-Id`, mapped to `user_id` and replaced 
 - **Prompt injection:** web pages and PDFs are untrusted. They never land in system instructions, patient context is tagged as data, tools with side effects validate inputs and scope by `RunContext.user_id`, and memory writes need user consent.
 - **Gemini free-tier data use:** on the free tier, Google may use prompts and responses to improve its products, and human reviewers may read them. Free-tier keys are therefore for **synthetic data only**. Any deployment that touches real patient data needs a billing-enabled (paid) project, whose data is not used for product improvement, or Vertex AI, plus a HIPAA/PIPL data-processing review.
 - **PHI handling:** encrypt at rest (managed Postgres), keep PHI out of logs (the LLM client logs model, finish reason, and token counts, never content), and leave tracing off or masked by default. PDF bytes and Files API files are deleted with the session.
-- **Authorization:** every session, document, and profile endpoint checks ownership.
+- **Authorization:** every session and document endpoint checks ownership, and the health record is always the caller's own (namespace from the authenticated user, never from a path or model argument).
 
 ---
 
@@ -504,9 +519,9 @@ Auth in the MVP is the dev header `X-User-Id`, mapped to `user_id` and replaced 
 | Layer | What | How |
 |---|---|---|
 | Unit | Reducers, `render_for_agent`, `PartAccumulator`, red-flag rules, templates, tool error paths, MedlinePlus parsing/cache/rate limit, PDF validation, extraction pipeline, re-upload on expiry | pytest + `FakeLLM` (no network) |
-| Graph | Routing, emergency (zero LLM calls), handoff, hop limit, router fallback, tool budget, blocked/failed turns, memory injection, multi-turn persistence, stream events, consent approve/decline/unchanged, multiple prompts per turn, tool permissions, shared vs per-agent declarations, attachment routing, `get_report`/`ask_report` ownership, PDF never in history | Compile with `InMemorySaver` + `InMemoryStore` |
+| Graph | Routing, emergency (zero LLM calls), handoff, hop limit, router fallback, tool budget, blocked/failed turns, memory injection, multi-turn persistence, stream events, consent approve/decline/unchanged, multiple prompts per turn, tool permissions, shared vs per-agent declarations, health record (append vs replace, every specialist reads it, caller-only, mid-conversation change notes), attachment routing, `get_report`/`ask_report` ownership, PDF never in history | Compile with `InMemorySaver` + `InMemoryStore` |
 | Contract | Each agent's request carries the previous request's contents byte-identically, with signatures, identical system instruction and tools; Files API resumable upload and `generate_text` wire format | Real graph + real google-genai SDK + `httpx.MockTransport` |
-| Integration | API end to end, resume after a process restart, ownership, run lease, delete, 20 concurrent turns on a 3-connection pool, consent → resume → profile → next session → forget, upload → extraction → attach → Results Guide → session-delete cleanup, upload validation | docker Postgres, `-m integration` |
+| Integration | API end to end, resume after a process restart, ownership, run lease, delete, 20 concurrent turns on a 3-connection pool, consent → resume → health record → next session → forget, the record page API, upload → extraction → attach → Results Guide → session-delete cleanup, upload validation | docker Postgres, `-m integration` |
 | Live | Real API accepts stored history (incl. replay under a different system prompt and undeclared tools in history); real Files API upload + extraction | `-m live`, needs a key |
 | Evals | Emergency recall (100%, 93 cases zh/en incl. negation and educational negatives), routing accuracy (≥ 95% target, 36 cases), extraction field accuracy (synthetic CBC, lipid panel, invoice; `run_extraction.py`), answer groundedness (later) | `evals/` (synthetic only) |
 
@@ -518,13 +533,16 @@ Auth in the MVP is the dev header `X-User-Id`, mapped to `user_id` and replaced 
 
 - **Identity:** white and pine green, clinical. Tokens in `.streamlit/config.toml` (white `#FFFFFF`, mist `#F2F7F4`, pine `#0B5D45`, fern `#E3F1E9`, sage `#D3E3DA`, ink `#13221C`; emergency red `#B42318` only for emergency guidance). Fonts: Source Serif 4 for headings (a medical-journal register) and IBM Plex Sans for body. Layout CSS is in `frontend/style.css`.
 - **Signature:** a pine "Your AI care team" header listing the four roles (Care Navigator, Health Librarian, Results Guide, Front Desk); it turns compact inside a conversation. The role handling the conversation is lit (and an Emergency chip appears for emergency turns), making the hub-and-spoke routing visible to the patient.
-- **Messages** render in keyed containers (`st-key-msg-u-*`, `-a-*`, `-e-*`) styled as a fern patient bubble, a white assistant card with a desk eyebrow, and a red-bordered emergency card. Streaming shows "Thinking…" until the first token, plus tool status lines ("Checked MedlinePlus").
-- **Consent card** replaces the input while a prompt is pending (see §5.3). **What I remember** in the sidebar lists saved facts with **Forget** buttons.
+- **Messages** render in keyed containers (`st-key-msg-u-*`, `-a-*`, `-e-*`) styled as a fern patient bubble, a white assistant card with a desk eyebrow, and a red-bordered emergency card. Streaming shows a three-dot typing indicator until the first token, plus tool status lines ("Checked MedlinePlus", "Checked your health record").
+- **Consent card** replaces the input while a prompt is pending (see §5.3).
+- **Health record page** (`?view=record`, linked from the sidebar with an entry count; the welcome view nudges while it's empty): "About you" fields plus six section cards in two columns, allergies and medications first. Each entry shows where it came from ("Added by you" / "From a conversation") with edit and remove; each card has an add box. Allergies get a thin amber top edge (red stays reserved for emergencies). Streamlit forms don't receive `st-key-*` classes, so add forms sit inside keyed containers for styling.
+
+![Health record](images/ui-record.png)
 - **Reports:** attach PDFs with the **+** in the chat input; the UI uploads, shows "Reading your report…" until extraction finishes, then sends the turn with the attachments. Messages show a PDF chip; the sidebar lists reports with Remove.
 - **Role icons:** compass (Care Navigator), open book (Health Librarian), report with chart (Results Guide), speech bubble (Front Desk), drawn as inline SVG line icons. Each appears on its welcome card and as the avatar on its replies; emergency replies use a red warning avatar.
 - **Welcome view:** "How can we help today?" plus four "meet your AI care team" cards, each with a one-tap example question.
 - **Polish:** three-dot typing indicator, gentle entrance animation for new messages (disabled under reduced motion), raised message box, card-style sidebar items with status pills, faint mint glow behind the header. `?c=<session id>` deep-links a conversation. The dev user switcher is under "Developer". `toolbarMode = "minimal"` hides Streamlit's Deploy/dev menu.
-- More screenshots: `docs/images/ui-report.png`, `ui-consent.png`, `ui-knowledge.png`, `ui-emergency.png`, `ui-mobile.png`.
+- More screenshots: `docs/images/ui-report.png`, `ui-consent.png`, `ui-knowledge.png`, `ui-emergency.png`, `ui-mobile.png`, `ui-record.png`.
 
 ## 15. Roadmap
 
@@ -535,5 +553,5 @@ Phases and checkboxes are tracked in [CLAUDE.md](../CLAUDE.md#roadmap--status). 
 2. **Hub-and-spoke** ✓: the UI shows which agent answered; a red-flag message returns the emergency template instantly
 3. **Tools + memory** ✓: the assistant asks permission to remember an allergy, and a new session knows it; knowledge answers cite MedlinePlus
 4. **Documents** ✓: upload a synthetic lab report and get abnormal values explained with page references
-5. **Sessions**: browse history, regenerate an answer (fork), delete a session completely
+5. **Records and sessions**: the patient keeps a health record every agent can read ✓; next: regenerate an answer (fork), episode summaries, semantic search over the record
 6. **Hardening**: auth, rate limits, load test results for the pool, Docker image, evals in CI

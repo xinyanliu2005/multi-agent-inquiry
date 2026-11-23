@@ -17,7 +17,7 @@ from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.store.postgres.aio import AsyncPostgresStore
 
 from inquiry.api.deps import AppDeps
-from inquiry.api.routes import chat, documents, health, profile, sessions
+from inquiry.api.routes import chat, documents, health, record, sessions
 from inquiry.config import Settings, get_settings
 from inquiry.db.documents import PgDocumentRepo
 from inquiry.db.pool import create_pool
@@ -74,7 +74,7 @@ def create_app(settings: Settings | None = None, llm: LLMClient | None = None) -
     app.include_router(health.router)
     app.include_router(sessions.router)
     app.include_router(chat.router)
-    app.include_router(profile.router)
+    app.include_router(record.router)
     app.include_router(documents.router)
     return app
 

@@ -15,6 +15,7 @@ import os
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +24,7 @@ import streamlit as st
 
 API_URL = os.environ.get("API_URL", "http://localhost:8000").rstrip("/")
 EMERGENCY_NUMBER = os.environ.get("EMERGENCY_NUMBER", "911")
+DEV_DEFAULT_USER = os.environ.get("DEV_DEFAULT_USER", "dev-user")  # until real auth (Phase 6)
 
 
 @dataclass(frozen=True)
@@ -62,7 +64,7 @@ ROLES: dict[str, Role] = {
     ),
     "general": Role(
         "Front Desk",
-        "Questions about this service, what it can do, and the details it remembers for you.",
+        "Questions about this service, what it can do, and what's in your health record.",
         "What can you help me with?",
         '<path d="M5 6.5A1.5 1.5 0 0 1 6.5 5h11A1.5 1.5 0 0 1 19 6.5v8a1.5 1.5 0 0 1-1.5 1.5H11'
         'l-4 3.5V16h-.5A1.5 1.5 0 0 1 5 14.5Z"/>',
@@ -70,9 +72,25 @@ ROLES: dict[str, Role] = {
 }
 EMERGENCY_ICON = '<path d="M12 4.5 20.5 19h-17Z"/><path d="M12 10v4M12 16.8v.2"/>'
 ASSISTANT_ICON = '<path d="M12 6v12M6 12h12"/>'
+# Health record sections shown as lists, in page order (most safety-relevant first), with
+# the hint shown in each card's add box.
+RECORD_LISTS: dict[str, str] = {
+    "allergies": "e.g. Penicillin (rash)",
+    "medications": "e.g. Metformin 500 mg, twice a day",
+    "chronic_conditions": "e.g. Type 2 diabetes, since 2019",
+    "surgeries": "e.g. Appendix removed, 2015",
+    "family_history": "e.g. Father: heart attack at 58",
+    "notes": "e.g. I work night shifts",
+}
+RECORD_ABOUT: dict[str, str] = {
+    "age_range": "e.g. 40-49",
+    "sex": "e.g. Female",
+    "pregnancy_status": "e.g. Not pregnant",
+}
 TOOL_STATUS = {
     "search_medlineplus": "Checked MedlinePlus",
-    "save_patient_info": "Updated your saved details",
+    "save_patient_info": "Updated your health record",
+    "get_health_record": "Checked your health record",
     "get_report": "Read your report",
     "ask_report": "Checked the original report",
     "handoff": "Handed to the right teammate",
@@ -205,7 +223,8 @@ def consent_card(sid: str, ask: dict[str, Any]) -> None:
             f'<div class="fact"><span>{html.escape(ask.get("label", ask.get("field", "")))}</span>'
             f"<strong>{html.escape(str(ask.get('value', '')))}</strong></div>"
             '<div class="fine">Saved details help me give better guidance next time. '
-            "You can review or remove them any time under “What I remember”.</div>",
+            "They go in your health record, where you can change or remove them any time."
+            "</div>",
             unsafe_allow_html=True,
         )
         yes, no, _ = st.columns([1, 1, 2])
@@ -303,6 +322,161 @@ def send(text: str, files: list[Any] | None = None) -> None:
     st.rerun()
 
 
+def short_date(iso: str | None) -> str:
+    try:
+        when = datetime.fromisoformat(iso or "")
+    except ValueError:
+        return ""
+    return f"{when:%b} {when.day}"
+
+
+def show_chat() -> None:
+    st.query_params.pop("view", None)
+    st.session_state.pop("editing", None)
+
+
+def show_record() -> None:
+    st.query_params["view"] = "record"
+
+
+def record_call(method: str, path: str, done: str, **kw: Any) -> None:
+    """Change the record, then redraw with a confirmation (or show why it failed)."""
+    r = api(method, path, **kw)
+    if r.status_code >= 400:
+        detail = r.json().get("detail") if r.content else r.reason_phrase
+        if isinstance(detail, list):  # validation errors
+            detail = "please enter some text, up to 300 characters."
+        st.error(f"Couldn't save that: {detail}")
+        return
+    st.session_state.flash = done
+    st.session_state.pop("editing", None)
+    st.rerun()
+
+
+def entry_row(e: dict[str, Any]) -> None:
+    eid = e["id"]
+    with st.container(key=f"entry-{eid}"):
+        if st.session_state.get("editing") == eid:
+            with st.form(key=f"edit-{eid}", border=False):
+                text = st.text_input(
+                    "Edit entry", e["text"], max_chars=300, label_visibility="collapsed"
+                )
+                save, cancel, _ = st.columns([1, 1, 2], gap="small")
+                if save.form_submit_button("Save", type="primary", width="stretch"):
+                    record_call("PATCH", f"/api/me/record/{eid}", "Saved", json={"text": text})
+                if cancel.form_submit_button("Cancel", width="stretch"):
+                    st.session_state.pop("editing", None)
+                    st.rerun()
+            return
+        origin = "From a conversation" if e["source"] == "patient_confirmed" else "Added by you"
+        when = short_date(e["updated_at"])
+        text, edit, drop = st.columns([8, 1, 1], vertical_alignment="center", gap="small")
+        text.markdown(
+            f'<div class="entry">{html.escape(e["text"])}'
+            f"<small>{origin}{' · ' + when if when else ''}</small></div>",
+            unsafe_allow_html=True,
+        )
+        if edit.button(":material/edit:", key=f"edit-btn-{eid}", type="tertiary", help="Edit"):
+            st.session_state.editing = eid
+            st.rerun()
+        if drop.button(":material/close:", key=f"forget-rec-{eid}", type="tertiary", help="Remove"):
+            record_call("DELETE", f"/api/me/record/{eid}", "Removed from your health record")
+
+
+def record_card(section: dict[str, Any]) -> None:
+    key, label, entries = section["section"], section["label"], section["entries"]
+    with st.container(key=f"rec-{key}"):
+        count = f"<span>{len(entries)}</span>" if entries else ""
+        st.markdown(f'<div class="rec-title">{label}{count}</div>', unsafe_allow_html=True)
+        if not entries:
+            st.markdown('<div class="rec-none">Nothing added yet.</div>', unsafe_allow_html=True)
+        for e in entries:
+            entry_row(e)
+        with (
+            st.container(key=f"addbox-{key}"),
+            st.form(key=f"add-{key}", clear_on_submit=True, border=False),
+        ):
+            box, go = st.columns([4, 1], vertical_alignment="bottom", gap="small")
+            text = box.text_input(
+                f"Add to {label.lower()}",
+                placeholder=RECORD_LISTS[key],
+                max_chars=300,
+                label_visibility="collapsed",
+            )
+            if go.form_submit_button("Add", width="stretch") and text.strip():
+                record_call(
+                    "POST",
+                    "/api/me/record",
+                    f"Added to {label.lower()}",
+                    json={"section": key, "text": text},
+                )
+
+
+def about_card(sections: dict[str, dict[str, Any]]) -> None:
+    with st.container(key="rec-about"):
+        st.markdown('<div class="rec-title">About you</div>', unsafe_allow_html=True)
+        current = {
+            k: (sections[k]["entries"][0]["text"] if sections[k]["entries"] else "")
+            for k in RECORD_ABOUT
+        }
+        with st.form(key="about", border=False):
+            values: dict[str, str] = {}
+            cols = st.columns(3, gap="small")
+            for col, (k, hint) in zip(cols, RECORD_ABOUT.items(), strict=True):
+                values[k] = col.text_input(
+                    sections[k]["label"], current[k], placeholder=hint, max_chars=100
+                ).strip()
+            if st.form_submit_button("Save", type="primary", icon=":material/check:"):
+                for k, value in values.items():
+                    if value == current[k]:
+                        continue
+                    if value:
+                        r = api("POST", "/api/me/record", json={"section": k, "text": value})
+                    else:
+                        r = api("DELETE", f"/api/me/record/{k}")
+                    if r.status_code >= 400:
+                        st.error(f"Couldn't save {sections[k]['label'].lower()}.")
+                        return
+                st.session_state.flash = "Saved"
+                st.rerun()
+
+
+def record_page(record: dict[str, Any], has_conversation: bool) -> None:
+    if flash := st.session_state.pop("flash", None):
+        st.toast(flash, icon=":material/check:")
+    if st.button(
+        "Back to the conversation" if has_conversation else "Start a conversation",
+        icon=":material/arrow_back:",
+        type="tertiary",
+        key="back",
+    ):
+        show_chat()
+        st.rerun()
+    updated = short_date(record.get("updated_at"))
+    st.markdown(
+        '<div class="rec-head"><div class="eyebrow">Your health record</div>'
+        "<h2>What your care team knows about you</h2>"
+        "<p>Add the details you'd like your AI care team to keep in mind. They read this "
+        "when it helps answer your questions, and facts you confirm in a conversation appear "
+        "here too. Change or remove anything at any time.</p>"
+        + (f'<div class="rec-meta">Last updated {updated}</div>' if updated else "")
+        + "</div>",
+        unsafe_allow_html=True,
+    )
+    sections = {s["section"]: s for s in record["sections"]}
+    about_card(sections)
+    keys = list(RECORD_LISTS)
+    for pair in (keys[0:2], keys[2:4], keys[4:6]):
+        for col, key in zip(st.columns(2, gap="medium"), pair, strict=True):
+            with col:
+                record_card(sections[key])
+    st.markdown(
+        '<div class="fine rec-fine">Entries come from you and aren\'t checked by a clinician. '
+        "They don't replace your medical records at a hospital or clinic.</div>",
+        unsafe_allow_html=True,
+    )
+
+
 def side_label(text: str) -> None:
     st.markdown(f'<div class="side-label">{text}</div>', unsafe_allow_html=True)
 
@@ -314,12 +488,12 @@ def side_empty(text: str) -> None:
 # --- page -----------------------------------------------------------------------------
 
 st.markdown(f"<style>{CSS}</style>", unsafe_allow_html=True)
-st.session_state.setdefault("user_id", "dev-user")
+st.session_state.setdefault("user_id", DEV_DEFAULT_USER)
 st.session_state.setdefault("session_id", st.query_params.get("c"))
 
 try:
     sessions = api("GET", "/api/sessions").json()
-    profile = api("GET", "/api/me/profile").json()
+    record = api("GET", "/api/me/record").json()
     documents = api("GET", "/api/documents").json()
 except (httpx.HTTPError, ValueError):
     signage(None, compact=False)
@@ -327,6 +501,7 @@ except (httpx.HTTPError, ValueError):
     st.code("uv run uvicorn inquiry.api.main:app --reload", language="bash")
     st.stop()
 
+view = "record" if st.query_params.get("view") == "record" else "chat"
 sid = st.session_state.session_id
 if sid and sid not in {s["id"] for s in sessions}:
     sid = st.session_state.session_id = None
@@ -341,18 +516,20 @@ with st.sidebar:
     if st.button("New conversation", type="primary", icon=":material/add:", width="stretch"):
         st.session_state.session_id = None
         st.query_params.clear()
+        st.session_state.pop("editing", None)
         st.rerun()
 
     side_label("Conversations")
     if not sessions:
         side_empty("Your conversations will appear here.")
     for s in sessions:
-        key = "conv-current" if s["id"] == sid else f"conv-{s['id']}"
+        key = "conv-current" if s["id"] == sid and view == "chat" else f"conv-{s['id']}"
         with st.container(key=key):
             label = s["title"] or "New conversation"
             if st.button(label, key=f"open-{s['id']}", type="tertiary", width="stretch"):
                 st.session_state.session_id = s["id"]
                 st.query_params["c"] = s["id"]
+                show_chat()
                 st.rerun()
     if current and st.button(
         "Delete this conversation", type="tertiary", icon=":material/delete:", key="delete"
@@ -362,28 +539,24 @@ with st.sidebar:
         st.query_params.clear()
         st.rerun()
 
-    side_label("What I remember")
-    if not profile:
-        side_empty(
-            "Nothing yet. If you mention allergies, conditions or medications, I'll ask "
-            "before remembering them."
-        )
-    for fact in profile:
-        with st.container(key=f"item-mem-{fact['field']}"):
-            left, right = st.columns([5, 1], vertical_alignment="center", gap="small")
-            left.markdown(
-                f'<div class="item"><span>{html.escape(fact["label"])}</span>'
-                f"{html.escape(str(fact['value']))}</div>",
-                unsafe_allow_html=True,
-            )
-            if right.button(
-                ":material/close:",
-                key=f"forget-{fact['field']}",
-                type="tertiary",
-                help=f"Forget {fact['label'].lower()}",
-            ):
-                api("DELETE", f"/api/me/profile/{fact['field']}")
-                st.rerun()
+    side_label("Health record")
+    if record["count"]:
+        noun = "entry" if record["count"] == 1 else "entries"
+        when = short_date(record["updated_at"])
+        summary = f"{record['count']} {noun}" + (f" · updated {when}" if when else "")
+    else:
+        summary = "Add allergies, medications and other details your care team should know."
+    with st.container(key="nav-record-on" if view == "record" else "nav-record"):
+        if st.button(
+            "Your health record",
+            key="open-record",
+            icon=":material/clinical_notes:",
+            type="tertiary",
+            width="stretch",
+        ):
+            show_record()
+            st.rerun()
+        st.markdown(f'<div class="nav-sub">{html.escape(summary)}</div>', unsafe_allow_html=True)
 
     side_label("Reports")
     if not documents:
@@ -424,6 +597,11 @@ with st.sidebar:
             st.rerun()
         st.caption(f"API: {API_URL}")
 
+if view == "record":
+    signage(None, compact=True)
+    record_page(record, has_conversation=bool(sid))
+    st.stop()
+
 signage(current["last_agent"] if current else None, compact=bool(sid))
 
 pending: list[dict[str, Any]] = []
@@ -434,6 +612,17 @@ if sid:
     pending = detail.get("pending_interrupts") or []
 else:
     welcome()
+    if not record["count"]:
+        with st.container(key="nudge"):
+            if st.button(
+                "Add your allergies and medications to your health record, so answers fit you",
+                key="nudge-record",
+                icon=":material/clinical_notes:",
+                type="tertiary",
+                width="stretch",
+            ):
+                show_record()
+                st.rerun()
 
 if pending:
     consent_card(sid or "", pending[0])

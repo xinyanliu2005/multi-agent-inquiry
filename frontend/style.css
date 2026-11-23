@@ -153,6 +153,57 @@ header[data-testid="stHeader"] { background: transparent; }
 [class*="st-key-forget-"] button:hover { color: var(--alarm); background: var(--alarm-tint); }
 .empty { font-size: .83rem; color: var(--slate); line-height: 1.5; }
 
+/* ---- Health record ---- */
+.st-key-back button { padding: 2px 0; color: var(--slate); min-height: 0; }
+.st-key-back button:hover { color: var(--pine); background: transparent; }
+.rec-head h2 { font-family: "Source Serif 4", Georgia, serif; font-size: 2.1rem; font-weight: 600;
+  margin: 6px 0 6px; padding: 0; letter-spacing: -.01em; }
+.rec-head p { color: var(--slate); max-width: 42rem; margin-bottom: 6px; }
+.rec-meta { font-size: .78rem; color: var(--slate); margin-bottom: 14px; }
+[class*="st-key-rec-"] { background: #fff; border: 1px solid var(--line-soft); border-radius: 16px;
+  padding: 16px 18px 6px; box-shadow: var(--shadow-sm); height: 100%; }
+/* Allergies are the entries that matter most for safety: a quiet amber edge, never red. */
+.st-key-rec-allergies { border-top: 3px solid #E0B44C; padding-top: 14px; }
+.rec-title { font-family: "Source Serif 4", Georgia, serif; font-size: 1.12rem; font-weight: 600;
+  color: var(--ink); display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+.rec-title span { font-family: "IBM Plex Sans", sans-serif; font-size: .7rem; font-weight: 600;
+  color: var(--pine); background: var(--fern); border-radius: 999px; padding: 1px 8px; }
+.rec-none { font-size: .85rem; color: var(--slate); margin: 2px 0 6px; }
+[class*="st-key-entry-"] { border-top: 1px solid var(--line-soft); padding-top: 8px; }
+[class*="st-key-entry-"] [data-testid="stMarkdownContainer"] div { margin-bottom: 0; }
+.entry { font-size: .93rem; line-height: 1.4; color: var(--ink); overflow-wrap: anywhere; }
+.entry small { display: block; font-size: .72rem; color: var(--slate); margin-top: 2px; }
+[class*="st-key-edit-btn-"] button { color: var(--slate); padding: 2px; min-height: 0; }
+[class*="st-key-edit-btn-"] button:hover { color: var(--pine); background: var(--mist); }
+/* Rows inside a card stay on one line, even where Streamlit would stack columns. */
+[class*="st-key-entry-"] [data-testid="stHorizontalBlock"],
+[class*="st-key-addbox-"] [data-testid="stHorizontalBlock"] { flex-wrap: nowrap; }
+[class*="st-key-entry-"] [data-testid="stColumn"],
+[class*="st-key-addbox-"] [data-testid="stColumn"] { min-width: 0 !important; }
+[class*="st-key-entry-"] [data-testid="stColumn"]:not(:first-child),
+[class*="st-key-addbox-"] [data-testid="stColumn"]:last-child { flex: 0 0 auto !important; width: auto !important; }
+[class*="st-key-addbox-"] { margin-top: 4px; }
+/* Cards side by side share a height. */
+[data-testid="stColumn"]:has(> [data-testid="stVerticalBlock"] [class*="st-key-rec-"]) > [data-testid="stVerticalBlock"],
+[data-testid="stColumn"]:has(> [data-testid="stVerticalBlock"] [class*="st-key-rec-"]) > [data-testid="stVerticalBlock"] > [data-testid="stLayoutWrapper"] { height: 100%; }
+.rec-fine { margin-top: 18px; }
+.nav-sub { font-size: .76rem; color: var(--slate); line-height: 1.4; padding: 0 10px 4px 38px; margin-top: -6px; }
+[class*="st-key-nav-record"] button { padding: 7px 10px; border-radius: 9px; color: var(--ink); }
+[class*="st-key-nav-record"] button > div { justify-content: flex-start; width: 100%; }
+[class*="st-key-nav-record"] button:hover { background: #E8F1EC; color: var(--ink); }
+.st-key-nav-record-on button { background: #fff; color: var(--pine); font-weight: 600;
+  box-shadow: inset 3px 0 0 var(--pine), var(--shadow-sm); }
+.st-key-nudge { margin-top: 6px; background: var(--mist); border: 1px solid var(--line-soft); border-radius: 12px; padding: 0 8px; }
+.st-key-nudge button { min-height: 0; padding-top: 7px; padding-bottom: 7px; }
+.st-key-nudge button { color: var(--pine); justify-content: flex-start; }
+.st-key-nudge button > div { justify-content: flex-start; width: 100%; }
+.st-key-nudge button p { text-align: left; font-size: .9rem; }
+.st-key-nudge button:hover { color: var(--pine-deep); background: transparent; text-decoration: underline; }
+
+@media (max-width: 640px) {
+  [data-testid="stHorizontalBlock"]:has([class*="st-key-rec-"]) { row-gap: 1rem; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .chip, .desk, [class*="st-key-role-"] { transition: none; }
   .st-key-msg-a-live, .st-key-msg-u-live, .st-key-consent { animation: none; }

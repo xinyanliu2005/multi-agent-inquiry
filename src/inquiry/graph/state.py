@@ -51,6 +51,9 @@ class InquiryState(TypedDict, total=False):
     # key: "approved" | "declined" | "unchanged". Written by {agent}_confirm.
     confirmations: dict[str, Decision] | None
     context_loaded: bool  # long-term memory injected into this thread?
+    # Health record entries this conversation has seen (id -> [section, updated_at]), so
+    # load_context can say which sections the patient changed mid-conversation.
+    record_seen: dict[str, list[str]]
     pending_attachments: list[str]  # document ids attached to this turn
 
 

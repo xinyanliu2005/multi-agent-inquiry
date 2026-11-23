@@ -7,7 +7,13 @@ from typing import Any
 from langgraph.runtime import Runtime
 
 from inquiry.graph.state import Attachment, InquiryState, RunContext, add_message
-from inquiry.memory.long_term import render_patient_context
+from inquiry.memory.long_term import (
+    changed_sections,
+    list_entries,
+    record_seen,
+    record_update_note,
+    render_patient_context,
+)
 
 
 async def load_context(state: InquiryState, runtime: Runtime[RunContext]) -> dict[str, Any]:
@@ -25,13 +31,24 @@ async def load_context(state: InquiryState, runtime: Runtime[RunContext]) -> dic
         return update
 
     # One user Content per turn keeps history strictly alternating user/model. On the
-    # first turn of a thread, long-term memory rides along as an extra (tagged) part.
+    # first turn of a thread, long-term memory rides along as an extra (tagged) part; on
+    # later turns, a short note says which record sections the patient has since changed
+    # (the model then fetches them with get_health_record).
     parts: list[dict[str, Any]] = []
+    store, user = runtime.store, runtime.context.user_id
     if not state.get("context_loaded"):
-        context = await render_patient_context(runtime.store, runtime.context.user_id)
+        context, seen = await render_patient_context(store, user)
         if context:
             parts.append({"text": context})
-        update["context_loaded"] = True
+        update |= {"context_loaded": True, "record_seen": seen}
+    elif store is not None:
+        entries = await list_entries(store, user)
+        seen = state.get("record_seen") or {}
+        changed = changed_sections(entries, seen, runtime.context.session_id)
+        if changed:
+            parts.append({"text": record_update_note(changed)})
+        if changed or record_seen(entries) != seen:
+            update["record_seen"] = record_seen(entries)
     attachments = list(turn.get("attachments") or [])
     if attachments:
         parts.append({"text": attachment_note(attachments)})
