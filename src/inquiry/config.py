@@ -20,6 +20,7 @@ LLMRole = Literal[
     "general",
     "extraction",
     "estimate",
+    "summary",
 ]
 
 
@@ -40,6 +41,12 @@ class Settings(BaseSettings):
     model_extraction: str | None = None  # report PDF → structured data
     # Meal / exercise → structured estimate: short, frequent calls, so the light model.
     model_estimate: str | None = "gemini-3.5-flash-lite"
+    # Conversation titles and summaries: background calls after a turn, light model.
+    model_summary: str | None = "gemini-3.5-flash-lite"
+    # Semantic search over past-conversation summaries (pgvector). Off without a key.
+    memory_search: bool = True
+    embedding_model: str = "gemini-embedding-001"
+    embedding_dims: int = 768  # fixed when the store's vector table is created
     # Fallback chain, comma-separated, tried in order after the agent's own model on 429,
     # 5xx, timeouts, or an empty/malformed answer, as long as nothing has been streamed
     # to the patient yet. Each free-tier model has its own quota and its own outages, so
@@ -55,6 +62,7 @@ class Settings(BaseSettings):
     thinking_general: ThinkingLevel = "low"
     thinking_extraction: ThinkingLevel = "high"
     thinking_estimate: ThinkingLevel = "low"
+    thinking_summary: ThinkingLevel = "low"
 
     # Thinking tokens count toward max_output_tokens on Gemini, so leave headroom.
     llm_max_output_tokens: int = 16384

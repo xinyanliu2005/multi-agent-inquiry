@@ -24,6 +24,7 @@ from inquiry.db.pool import create_pool
 from inquiry.db.sessions import PgSessionRepo
 from inquiry.graph.builder import build_graph
 from inquiry.llm.client import GeminiClient, LLMClient
+from inquiry.llm.embeddings import GeminiEmbeddings, index_config
 from inquiry.tools import medlineplus
 
 log = logging.getLogger(__name__)
@@ -39,8 +40,17 @@ def create_app(settings: Settings | None = None, llm: LLMClient | None = None) -
         pool = create_pool(s)
         await pool.open(wait=True)
         checkpointer = AsyncPostgresSaver(pool)
-        store = AsyncPostgresStore(pool)
         client = llm or GeminiClient.from_settings(s)
+        embeddings = None
+        if s.memory_search and s.gemini_api_key and llm is None:
+            embeddings = GeminiEmbeddings(
+                api_key=s.gemini_api_key.get_secret_value(),
+                model=s.embedding_model,
+                dims=s.embedding_dims,
+            )
+        store = AsyncPostgresStore(pool, index=index_config(s, embeddings))  # type: ignore[arg-type]
+        if embeddings is not None:
+            await store.setup()  # idempotent; adds the vector table on first start
         document_repo = PgDocumentRepo(pool)
         graph = build_graph(client, s, document_repo).compile(
             checkpointer=checkpointer, store=store

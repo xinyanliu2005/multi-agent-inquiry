@@ -50,13 +50,18 @@ async def apply_app_migrations(pool: Pool, migrations_dir: Path = MIGRATIONS_DIR
     return applied_now
 
 
+async def _no_embed(texts: list[str]) -> list[list[float]]:
+    raise RuntimeError("setup never embeds")
+
+
 async def migrate(settings: Settings) -> None:
     pool = create_pool(settings)
     await pool.open(wait=True)
     try:
         applied = await apply_app_migrations(pool)
         await AsyncPostgresSaver(pool).setup()
-        await AsyncPostgresStore(pool).setup()
+        index = {"dims": settings.embedding_dims, "embed": _no_embed, "fields": ["search_text"]}
+        await AsyncPostgresStore(pool, index=index).setup()  # type: ignore[arg-type]
         print(f"app migrations applied: {applied or 'none (up to date)'}; saver/store setup ok")
     finally:
         await pool.close()

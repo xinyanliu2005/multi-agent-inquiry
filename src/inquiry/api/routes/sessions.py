@@ -12,6 +12,7 @@ from inquiry.api.deps import Deps, User
 from inquiry.db.sessions import Session
 from inquiry.documents.pipeline import delete_document_everywhere
 from inquiry.llm.history import render_for_ui
+from inquiry.memory.episodes import delete_episode
 
 router = APIRouter(prefix="/api/sessions", tags=["sessions"])
 
@@ -77,6 +78,7 @@ async def delete_session(session_id: uuid.UUID, deps: Deps, user: User) -> Respo
     for doc in await deps.documents.list_for_user(user, session_id):
         await delete_document_everywhere(doc, user_id=user, store=deps.store, llm=deps.llm)
     await deps.checkpointer.adelete_thread(str(session_id))
+    await delete_episode(deps.store, user, str(session_id))
     await deps.sessions.delete(user, session_id)
     return Response(status_code=204)
 

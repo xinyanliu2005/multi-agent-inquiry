@@ -452,11 +452,38 @@ def record_page(record: dict[str, Any], has_conversation: bool) -> None:
         for col, key in zip(st.columns(2, gap="medium"), pair, strict=True):
             with col:
                 record_card(sections[key])
+    past_conversations()
     st.markdown(
         '<div class="fine rec-fine">Entries come from you and aren\'t checked by a clinician. '
         "They don't replace your medical records at a hospital or clinic.</div>",
         unsafe_allow_html=True,
     )
+
+
+def past_conversations() -> None:
+    """What the care team recalls from earlier conversations (read-only)."""
+    episodes = api("GET", "/api/me/episodes").json()
+    with st.container(key="rec-episodes"):
+        st.markdown(
+            '<div class="rec-title">From your past conversations'
+            + (f"<span>{len(episodes)}</span>" if episodes else "")
+            + '</div><div class="rec-none">Short summaries your care team can recall in later '
+            "conversations. Deleting a conversation also deletes its summary.</div>",
+            unsafe_allow_html=True,
+        )
+        if not episodes:
+            st.markdown(
+                '<div class="rec-none">Nothing yet. Conversations are summarized once they '
+                "have a couple of exchanges.</div>",
+                unsafe_allow_html=True,
+            )
+        for e in episodes[:8]:
+            st.markdown(
+                f'<div class="episode"><b>{html.escape(e.get("title") or e.get("topic") or "")}</b>'
+                f"<small>{short_date(e.get('ended_at'))}</small>"
+                f"<p>{html.escape(e.get('summary') or '')}</p></div>",
+                unsafe_allow_html=True,
+            )
 
 
 def side_label(text: str) -> None:
@@ -611,9 +638,29 @@ signage(current["last_agent"] if current else None, compact=bool(sid))
 pending: list[dict[str, Any]] = []
 if sid:
     detail = api("GET", f"/api/sessions/{sid}").json()
-    for i, m in enumerate(detail["messages"]):
-        message(i, m)
+    msgs = detail["messages"]
     pending = detail.get("pending_interrupts") or []
+    regen = st.session_state.pop("regen", False)
+    last_user = max((i for i, m in enumerate(msgs) if m["role"] == "user"), default=-1)
+    for i, m in enumerate(msgs[: last_user + 1] if regen else msgs):
+        message(i, m)
+    if regen:  # the old reply is hidden while the new one streams in its place
+        stream_reply(sse(f"/api/sessions/{sid}/regenerate", {}))
+        st.rerun()
+    if (
+        msgs
+        and msgs[-1]["role"] == "assistant"
+        and not pending
+        and st.button(
+            "Try again",
+            key="regen-btn",
+            icon=":material/refresh:",
+            type="tertiary",
+            help="Answer my last message again",
+        )
+    ):
+        st.session_state.regen = True
+        st.rerun()
 else:
     welcome()
     if not record["count"]:

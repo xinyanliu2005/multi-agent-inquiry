@@ -55,6 +55,7 @@ class FakeLLM:
     configured: bool = False
     extractions: deque[Any] = field(default_factory=deque)  # generate_json(label="extraction")
     estimates: deque[Any] = field(default_factory=deque)  # generate_json(label="*_estimate")
+    summaries: deque[Any] = field(default_factory=deque)  # generate_json(label="title"|"episode")
     texts: deque[Any] = field(default_factory=deque)  # generate_text
     uploads: list[dict[str, Any]] = field(default_factory=list)
     deleted: list[str] = field(default_factory=list)
@@ -121,6 +122,8 @@ class FakeLLM:
             queue = self.extractions
         elif label.endswith("_estimate"):
             queue = self.estimates
+        elif label in ("title", "episode"):
+            queue = self.summaries
         else:
             queue = self.routes
         if not queue:

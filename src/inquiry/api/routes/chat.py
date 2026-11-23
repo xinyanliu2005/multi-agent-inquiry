@@ -8,6 +8,8 @@ SSE events: start, route, token, replace, tool, error, interrupt, done.
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import uuid
 from collections.abc import AsyncGenerator
 from typing import Any, Literal
@@ -21,6 +23,11 @@ from inquiry.api.deps import AppDeps, Deps, User
 from inquiry.api.routes.sessions import owned, thread
 from inquiry.api.streaming import start_turn
 from inquiry.graph.state import RunContext
+from inquiry.llm.client import LLMError
+from inquiry.llm.history import render_for_ui
+from inquiry.memory.episodes import get_episode, make_title, needs_summary, save_episode, summarize
+
+log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/sessions", tags=["chat"])
 
@@ -50,7 +57,13 @@ def _sse(events: AsyncGenerator[str]) -> StreamingResponse:
 
 
 async def _run(
-    deps: AppDeps, user: str, session_id: uuid.UUID, graph_input: Any, title: str | None
+    deps: AppDeps,
+    user: str,
+    session_id: uuid.UUID,
+    graph_input: Any,
+    title: str | None,
+    *,
+    checkpoint_id: str | None = None,
 ) -> StreamingResponse:
     if not await deps.sessions.acquire_run(user, session_id, deps.settings.run_lease_s):
         raise HTTPException(409, "a turn is already running for this session")
@@ -65,6 +78,10 @@ async def _run(
 
     async def on_finish(agent: str | None) -> None:
         await deps.sessions.release_run(session_id, last_agent=agent, title_if_empty=title)
+        if getattr(deps.llm, "configured", False):
+            task = asyncio.create_task(after_turn(deps, user, session_id))
+            deps.runs.add(task)  # shutdown waits for it like a turn
+            task.add_done_callback(deps.runs.discard)
 
     return _sse(
         start_turn(
@@ -75,6 +92,7 @@ async def _run(
             recursion_limit=s.recursion_limit,
             runs=deps.runs,
             on_finish=on_finish,
+            checkpoint_id=checkpoint_id,
         )
     )
 
@@ -110,3 +128,83 @@ async def resume(
     if not snapshot.interrupts:
         raise HTTPException(409, "nothing is waiting for confirmation")
     return await _run(deps, user, session_id, Command(resume=body.approved), None)
+
+
+async def last_turn_start(graph: Any, session_id: uuid.UUID) -> str | None:
+    """The checkpoint where the latest turn was about to be routed: `next` is the
+    supervisor and the newest message is the patient's (a handoff re-entry ends on a tool
+    response instead). Checkpoint ids are time-ordered, so this is the current turn even
+    after earlier regenerations left other branches behind."""
+    async for snap in graph.aget_state_history(thread(session_id), limit=300):
+        meta = (snap.values or {}).get("message_meta") or []
+        if tuple(snap.next) == ("supervisor",) and meta and meta[-1].get("kind") == "user":
+            return snap.config["configurable"]["checkpoint_id"]
+    return None
+
+
+@router.post("/{session_id}/regenerate")
+async def regenerate(session_id: uuid.UUID, deps: Deps, user: User) -> StreamingResponse:
+    """Answer the latest message again. The run forks from just before routing, so the new
+    reply replaces the old one in the conversation (the old branch stays in checkpoint
+    history). Side effects of the old reply, such as a confirmed save, are not undone."""
+    await owned(deps, user, session_id)
+    checkpoint_id = await last_turn_start(deps.graph, session_id)
+    if checkpoint_id is None:
+        raise HTTPException(409, "there is no answer to regenerate yet")
+    return await _run(deps, user, session_id, None, None, checkpoint_id=checkpoint_id)
+
+
+SUMMARY_RETRY_S = 20.0  # background work: nobody waits, so give a busy model a moment
+
+
+async def after_turn(deps: AppDeps, user: str, session_id: uuid.UUID) -> None:
+    """Background, after the run lease is released: give this conversation a real title
+    once it has a health topic and refresh its summary; then catch up one other recent
+    conversation whose summary is missing or stale (e.g. the model was down when it
+    ended). Light-model calls; a failure only costs the nicety. Emergency-only
+    conversations make no model call at all."""
+    try:
+        await _housekeep(deps, user, session_id, with_title=True)
+        for other in await deps.sessions.list_for_user(user, limit=6):
+            if other.id != session_id and await _housekeep(deps, user, other.id):
+                break
+    except Exception:
+        log.warning("after-turn housekeeping failed session=%s", session_id, exc_info=True)
+
+
+async def _housekeep(
+    deps: AppDeps, user: str, session_id: uuid.UUID, *, with_title: bool = False
+) -> bool:
+    """Title (optionally) and summary for one conversation. True if it wrote a summary."""
+    values = (await deps.graph.aget_state(thread(session_id))).values or {}
+    ui = render_for_ui(values.get("messages", []), values.get("message_meta", []))
+    replies = {m.get("agent") for m in ui if m["role"] == "assistant"}
+    if not replies or replies <= {"emergency"}:
+        return False
+    session = await deps.sessions.get(user, session_id)
+    if session is None:
+        return False
+    title = session.title
+    if with_title and title in (None, _title_from(ui[0]["text"])):  # default: not renamed
+        new = await make_title(deps.llm, deps.settings, ui)
+        if new and await deps.sessions.set_title_if(session_id, expected=title, title=new):
+            title = new
+    if not needs_summary(len(ui), await get_episode(deps.store, user, str(session_id))):
+        return False
+    try:
+        episode = await summarize(deps.llm, deps.settings, ui)
+    except LLMError as e:
+        if e.kind not in ("unavailable", "quota"):
+            raise
+        await asyncio.sleep(SUMMARY_RETRY_S)
+        episode = await summarize(deps.llm, deps.settings, ui)
+    await save_episode(
+        deps.store,
+        user,
+        str(session_id),
+        episode,
+        title=title,
+        agent=values.get("active_agent"),
+        message_count=len(ui),
+    )
+    return True

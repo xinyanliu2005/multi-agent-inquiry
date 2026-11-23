@@ -284,8 +284,10 @@ async def render_patient_context(
     """
     if store is None:
         return None, {}
+    from inquiry.memory.episodes import recent_episodes, render_episodes  # (import cycle)
+
     entries = await list_entries(store, user_id)
-    episodes = await store.asearch(episodes_ns(user_id), limit=3)
+    episodes = await recent_episodes(store, user_id, limit=3)
     blocks: list[str] = []
     if entries:
         record = render_record(entries)
@@ -297,9 +299,11 @@ async def render_patient_context(
             "details when they matter, and call get_health_record for the latest version.\n"
             + record
         )
-    summaries = [s for i in episodes if (s := i.value.get("summary"))]
-    if summaries:
-        blocks.append("Previous visits:\n" + "\n".join(f"- {_data(s)}" for s in summaries))
+    if episodes:
+        blocks.append(
+            "Recent conversations (summaries; search_past_conversations finds older ones):\n"
+            + render_episodes(episodes)
+        )
     if not blocks:
         return None, {}
     text = (

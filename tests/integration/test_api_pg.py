@@ -536,3 +536,110 @@ async def test_weight_plan_api_end_to_end():
         assert (await c.delete("/api/me/weight", headers=hdr)).status_code == 204
         body = (await c.get("/api/me/weight", headers=hdr)).json()
         assert body["plan"] is None and body["day"]["food"] == [] and body["latest_weight"] is None
+
+
+async def wait_quiet(client: httpx.AsyncClient) -> None:
+    """Like wait_idle, but also waits for background work a finishing turn starts."""
+    runs = client.app.state.deps.runs  # type: ignore[attr-defined]
+    for _ in range(50):
+        if not runs:
+            return
+        await asyncio.wait(set(runs), timeout=10)
+
+
+async def test_regenerate_titles_and_past_conversation_summaries():
+    """Regenerate replaces the last answer; after turns, the conversation gets an AI title
+    (a rename wins) and, from four messages, a summary; deleting it deletes the summary."""
+    u, llm = user(), FakeLLM()
+    llm.configured = True  # turn on after-turn housekeeping
+    hdr = {"X-User-Id": u}
+    async with running_app(llm) as c:
+        sid = (await c.post("/api/sessions", json={}, headers=hdr)).json()["id"]
+        r = await c.post(f"/api/sessions/{sid}/regenerate", headers=hdr)
+        assert r.status_code == 409  # nothing to regenerate yet
+
+        llm.route("inquiry").reply("inquiry", text_turn("How long have you had it?"))
+        llm.summaries.append({"title": "Cough and sneezing"})
+        await chat(c, sid, "I cough every day and sneeze", u)
+        await wait_quiet(c)
+        got = (await c.get(f"/api/sessions/{sid}", headers=hdr)).json()
+        assert got["session"]["title"] == "Cough and sneezing"
+        assert (await c.get("/api/me/episodes", headers=hdr)).json() == []  # 2 messages: too early
+
+        llm.route("inquiry").reply("inquiry", text_turn("Old answer"))
+        llm.summaries.append(
+            {
+                "summary": "Two-week daily cough with sneezing; asked about duration.",
+                "topic": "Cough",
+            }
+        )
+        await chat(c, sid, "Two weeks", u)
+        await wait_quiet(c)
+        episodes = (await c.get("/api/me/episodes", headers=hdr)).json()
+        assert [(e["session_id"], e["topic"], e["message_count"]) for e in episodes] == [
+            (sid, "Cough", 4)
+        ]
+
+        llm.route("inquiry").reply("inquiry", text_turn("New answer"))
+        r = await c.post(f"/api/sessions/{sid}/regenerate", headers=hdr)
+        assert r.status_code == 200
+        assert "".join(d["text"] for e, d in parse_sse(r.text) if e == "token") == "New answer"
+        await wait_quiet(c)
+        msgs = (await c.get(f"/api/sessions/{sid}", headers=hdr)).json()["messages"]
+        assert [m["text"] for m in msgs] == [
+            "I cough every day and sneeze",
+            "How long have you had it?",
+            "Two weeks",
+            "New answer",
+        ]
+
+        # A rename always wins over a later AI title.
+        sid2 = (await c.post("/api/sessions", json={}, headers=hdr)).json()["id"]
+        llm.route("inquiry").reply("inquiry", text_turn("Noted."))
+        await c.patch(f"/api/sessions/{sid2}", json={"title": "My knee"}, headers=hdr)
+        titles_before = len(llm.calls_for("title"))
+        await chat(c, sid2, "my knee hurts", u)
+        await wait_quiet(c)
+        got = (await c.get(f"/api/sessions/{sid2}", headers=hdr)).json()
+        assert got["session"]["title"] == "My knee"
+        assert len(llm.calls_for("title")) == titles_before  # no title call at all
+
+        # A new conversation starts with the summary; deleting the old one forgets it.
+        llm.route("inquiry").reply("inquiry", text_turn("Hello again."))
+        llm.summaries.append({"title": ""})  # greeting only: keep the default title
+        sid3 = (await c.post("/api/sessions", json={}, headers=hdr)).json()["id"]
+        await chat(c, sid3, "hi", u)
+        await wait_quiet(c)
+        first = llm.calls_for("inquiry")[-1]["contents"][0]["parts"][0]["text"]
+        assert "Recent conversations" in first and "Two-week daily cough" in first
+        assert (await c.get(f"/api/sessions/{sid3}", headers=hdr)).json()["session"][
+            "title"
+        ] == "hi"
+        assert (await c.delete(f"/api/sessions/{sid}", headers=hdr)).status_code == 204
+        assert (await c.get("/api/me/episodes", headers=hdr)).json() == []
+
+
+async def test_a_missed_summary_is_caught_up_after_the_next_turn():
+    u, llm = user(), FakeLLM()
+    llm.configured = True
+    hdr = {"X-User-Id": u}
+    async with running_app(llm) as c:
+        a = (await c.post("/api/sessions", json={}, headers=hdr)).json()["id"]
+        llm.route("inquiry").route("inquiry")
+        llm.reply("inquiry", text_turn("How long?"), text_turn("See a doctor if it lasts."))
+        llm.summaries.extend([{"title": "Knee pain"}, LLMError("bad_request", "400")])
+        await chat(c, a, "my knee hurts", u)
+        await wait_quiet(c)
+        await chat(c, a, "a week", u)  # the summary call fails here
+        await wait_quiet(c)
+        assert (await c.get("/api/me/episodes", headers=hdr)).json() == []
+
+        b = (await c.post("/api/sessions", json={}, headers=hdr)).json()["id"]
+        llm.route("inquiry").reply("inquiry", text_turn("How high is the fever?"))
+        llm.summaries.extend(
+            [{"title": "Fever"}, {"summary": "Week-long knee pain.", "topic": "Knee pain"}]
+        )
+        await chat(c, b, "I have a fever", u)
+        await wait_quiet(c)
+        episodes = (await c.get("/api/me/episodes", headers=hdr)).json()
+        assert [(e["session_id"], e["topic"]) for e in episodes] == [(a, "Knee pain")]

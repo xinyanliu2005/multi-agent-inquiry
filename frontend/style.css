@@ -72,6 +72,11 @@ header[data-testid="stHeader"] { background: transparent; }
 .status { font-size: .78rem; color: var(--slate); display: inline-flex; align-items: center; gap: 6px; }
 .status::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--lamp); }
 
+.st-key-regen-btn { margin-top: -6px; }
+.st-key-regen-btn button { color: var(--slate); padding: 2px 6px; min-height: 0; }
+.st-key-regen-btn button p { font-size: .8rem; }
+.st-key-regen-btn button:hover { color: var(--pine); background: transparent; }
+
 /* Typing indicator */
 .dots { display: inline-flex; gap: 5px; padding: 10px 0 6px; }
 .dots i { width: 7px; height: 7px; border-radius: 50%; background: var(--pine); opacity: .25;
@@ -187,6 +192,11 @@ header[data-testid="stHeader"] { background: transparent; }
 [data-testid="stColumn"]:has(> [data-testid="stVerticalBlock"] [class*="st-key-rec-"]) > [data-testid="stVerticalBlock"],
 [data-testid="stColumn"]:has(> [data-testid="stVerticalBlock"] [class*="st-key-rec-"]) > [data-testid="stVerticalBlock"] > [data-testid="stLayoutWrapper"] { height: 100%; }
 .rec-fine { margin-top: 18px; }
+.st-key-rec-episodes { margin-top: 16px; height: auto; }
+.episode { border-top: 1px solid var(--line-soft); padding: 9px 0 2px; }
+.episode b { font-weight: 600; color: var(--ink); font-size: .93rem; }
+.episode small { color: var(--slate); font-size: .74rem; margin-left: 8px; }
+.episode p { color: var(--slate); font-size: .86rem; line-height: 1.45; margin: 2px 0 6px; }
 .nav-sub { font-size: .76rem; color: var(--slate); line-height: 1.4; padding: 0 10px 4px 38px; margin-top: -6px; }
 [class*="st-key-nav-"] button { padding: 7px 10px; border-radius: 9px; color: var(--ink); }
 [class*="st-key-nav-"] button > div { justify-content: flex-start; width: 100%; }

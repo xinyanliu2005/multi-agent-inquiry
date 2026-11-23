@@ -26,6 +26,7 @@ Open http://localhost:8501, pick an example prompt or type your own. Things to t
 - **AI Health Librarian:** "What is asthma?" The answer cites MedlinePlus.
 - **AI Results Guide:** click **+** in the message box, attach a lab report PDF (try the synthetic one: `uv run python -c "import sys; sys.path.insert(0,'tests'); from pdfgen import *; open('sample_cbc.pdf','wb').write(make_pdf(CBC_REPORT))"`), and send. Abnormal values are explained with page numbers.
 - **Weight plan:** open *Weight and food* in the sidebar, set up your plan, log your weight, and describe a meal ("2 eggs and toast with butter"). The AI estimates the calories, the app works out what you burnt and your balance, and **Plan tomorrow** asks the AI Nutrition Coach for meal ideas that fit your target and your allergies.
+- **Memory across conversations:** after a couple of exchanges, a conversation gets an AI title and a short summary. Start a new one and ask "remember my knee problem?"; your health record page lists what's remembered. **Try again** under a reply asks for a fresh answer.
 - **Emergency:** "My dad's face is drooping and his speech is slurred." Instant emergency guidance, no AI call.
 
 Tests: `uv run pytest` (no network), `uv run pytest -m integration` (needs the db), `uv run pytest -m live` (real Gemini API). Evals: `uv run python evals/run_routing.py`, `uv run python evals/run_extraction.py`.

@@ -214,6 +214,7 @@ async def test_shared_mode_declares_the_same_tools_to_every_agent(graph, fake_ll
             "handoff",
             "save_patient_info",
             "get_health_record",
+            "search_past_conversations",
             "search_medlineplus",
             "get_report",
             "ask_report",
@@ -234,4 +235,5 @@ async def test_per_agent_mode_declares_only_own_tools(fake_llm: FakeLLM, setting
         "handoff",
         "search_medlineplus",
         "get_health_record",
+        "search_past_conversations",
     ]

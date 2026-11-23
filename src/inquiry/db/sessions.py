@@ -36,6 +36,9 @@ class SessionRepo(Protocol):
     async def release_run(
         self, session_id: uuid.UUID, *, last_agent: str | None, title_if_empty: str | None
     ) -> None: ...
+    async def set_title_if(
+        self, session_id: uuid.UUID, *, expected: str | None, title: str
+    ) -> bool: ...
 
 
 class PgSessionRepo:
@@ -109,3 +112,14 @@ class PgSessionRepo:
                 " WHERE id = %s",
                 (last_agent, title_if_empty, session_id),
             )
+
+    async def set_title_if(
+        self, session_id: uuid.UUID, *, expected: str | None, title: str
+    ) -> bool:
+        """Replace the title only if it is still `expected`, so a rename always wins."""
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(
+                "UPDATE sessions SET title = %s WHERE id = %s AND title IS NOT DISTINCT FROM %s",
+                (title, session_id, expected),
+            )
+        return cur.rowcount == 1

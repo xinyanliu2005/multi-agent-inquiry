@@ -70,9 +70,13 @@ def start_turn(
     recursion_limit: int,
     runs: set[asyncio.Task[None]],
     on_finish: Callable[[str | None], Awaitable[None]],
+    checkpoint_id: str | None = None,
 ) -> AsyncGenerator[str]:
     queue: asyncio.Queue[Any] = asyncio.Queue()
-    config = {"configurable": {"thread_id": str(session_id)}, "recursion_limit": recursion_limit}
+    configurable = {"thread_id": str(session_id)}
+    if checkpoint_id:  # regenerate: fork from this checkpoint instead of the thread's head
+        configurable["checkpoint_id"] = checkpoint_id
+    config = {"configurable": configurable, "recursion_limit": recursion_limit}
     task = asyncio.create_task(_drive(graph, graph_input, config, context, queue, on_finish))
     runs.add(task)
     task.add_done_callback(runs.discard)

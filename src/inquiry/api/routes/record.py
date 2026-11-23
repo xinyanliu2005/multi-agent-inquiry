@@ -6,6 +6,8 @@ POST   /api/me/record                add an entry {section, text} (one-value sec
 PATCH  /api/me/record/{entry_id}     edit an entry's text {text}
 DELETE /api/me/record/{entry_id}     remove one entry
 DELETE /api/me/record                remove everything
+GET    /api/me/episodes              summaries of past conversations (deleting a
+                                     conversation deletes its summary)
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel, Field, field_validator
 
 from inquiry.api.deps import Deps, User
+from inquiry.memory.episodes import recent_episodes
 from inquiry.memory.long_term import (
     MAX_ENTRIES,
     MAX_TEXT,
@@ -98,3 +101,10 @@ async def remove(entry_id: str, deps: Deps, user: User) -> Response:
 async def remove_all(deps: Deps, user: User) -> Response:
     await delete_record(deps.store, user)
     return Response(status_code=204)
+
+
+@router.get("/episodes")
+async def get_episodes(deps: Deps, user: User) -> list[dict[str, Any]]:
+    episodes = await recent_episodes(deps.store, user, limit=50)
+    keys = ("session_id", "title", "topic", "summary", "ended_at", "message_count")
+    return [{k: e.get(k) for k in keys} for e in episodes]

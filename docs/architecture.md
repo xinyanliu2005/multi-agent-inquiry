@@ -225,7 +225,7 @@ class InquiryState(TypedDict, total=False):  # checkpointed
 | Component | `AsyncPostgresSaver` (checkpointer) | `AsyncPostgresStore` |
 | Scope | One thread (= one session) | One user, across all sessions |
 | Holds | Full `InquiryState` snapshot after every graph step | The patient's health record, report extractions, episode summaries |
-| Written by | LangGraph automatically | The patient (Health record page), `save_patient_info` (with consent), document pipeline, end-of-session summarizer |
+| Written by | LangGraph automatically | The patient (Health record page), `save_patient_info` (with consent), document pipeline, the after-turn summarizer |
 | Read by | LangGraph automatically, plus session APIs (history, fork) | `load_context` node, `get_health_record` and `get_report` tools, record API |
 | Enables | Multi-turn context, crash recovery, resume, history, time-travel/fork, `interrupt()` | Personalization ("you mentioned a penicillin allergy last time"), report recall |
 | Retention | Until session deleted (optionally `aprune` old checkpoints) | Until user deletes, with optional `TTLConfig` on episodes |
@@ -236,17 +236,17 @@ class InquiryState(TypedDict, total=False):  # checkpointed
 |---|---|---|
 | `("patients", user_id, "profile")` (the health record) | section for one-value sections (`sex`), else `<section>-<10 hex>` | `{section, text, source, evidence?, session_id?, created_at, updated_at}` |
 | `("patients", user_id, "reports")` | document id | `{filename, report_type, date, extraction: MedicalReport, summary}` |
-| `("patients", user_id, "episodes")` | thread id | `{summary, chief_complaint, triage_level, department, ended_at}` |
+| `("patients", user_id, "episodes")` | thread id | `{summary, topic, title, agent, message_count, ended_at, search_text}`; only `search_text` is embedded |
 | `("patients", user_id, "weight_plan")` | `plan` | `{height_cm, birth_year, sex, activity, goal_kg, pace_kg_week, units, screening_ok, updated_at}` |
 | `("patients", user_id, "weight_log")` | `w-<day>`, `f-<day>-<hex>`, `x-<day>-<hex>` | weight `{kind, day, weight_kg}`; food `{kind, day, meal, text, items, kcal, source, confidence, note}`; exercise `{kind, day, text, activity, minutes, met, kcal, source}` |
 
-Items written before the health record existed (`{value, ...}` keyed by field) are read as entries of that field, so no migration was needed. Semantic search over the record and episodes (pgvector, `PostgresIndexConfig`) is planned for Phase 5 using `gemini-embedding-001`, which is free on the Gemini API free tier. That resolves the old "no embeddings endpoint" problem.
+Items written before the health record existed (`{value, ...}` keyed by field) are read as entries of that field, so no migration was needed. Conversation summaries are searchable by meaning (§6.1).
 
 ### 5.2 How memory reaches the model (cache-safe)
 
 Memory is **never** templated into the system instruction. That would change the prompt every session and defeat implicit caching (invariant 2). Instead:
 
-1. On the first turn of a thread, `load_context` reads the health record and the last few episodes, and puts them in a `<patient_context>…</patient_context>` text part **ahead of the user's text in the same user `Content`** (record capped at 6,000 characters). It then sets `context_loaded = True` and remembers which entries it showed (`record_seen`). Gemini has no system role inside `contents`, and a separate user message would break alternation. The tag and the instruction to treat it as data keep it from acting like instructions.
+1. On the first turn of a thread, `load_context` reads the health record and the 3 most recent conversation summaries, and puts them in a `<patient_context>…</patient_context>` text part **ahead of the user's text in the same user `Content`** (record capped at 6,000 characters). It then sets `context_loaded = True` and remembers which entries it showed (`record_seen`). Gemini has no system role inside `contents`, and a separate user message would break alternation. The tag and the instruction to treat it as data keep it from acting like instructions.
 2. Saves made in the conversation (consent card) are already visible in history, because the `save_patient_info` call and response are part of the transcript.
 3. Edits the patient makes on the Health record page mid-conversation are not. On every later turn `load_context` compares the record with `record_seen`; if the patient added, edited, or removed entries (the conversation's own saves don't count), it adds a `<health_record_updated>` part naming the changed sections. The agent then calls `get_health_record` for the current version. The note costs nothing when nothing changed, and history stays append-only.
 4. A new session picks up everything at its own step 1.
@@ -265,7 +265,7 @@ The UI never shows the context part; it renders `message_meta.text`.
 
 Patients keep their own record: "About you" (age range, sex, pregnancy status; one value each) and lists of allergies, conditions, current medications, past surgeries, family history, and other notes. They type entries on the Health record page (`source: "patient_entered"`), and facts they confirm in a conversation land there too (`patient_confirmed`). Editing an entry makes it patient-entered. The record holds at most 100 entries of ≤ 300 characters, each cleaned to one line.
 
-The agents read it two ways: a full copy at the start of each conversation (§5.2), so safety-relevant facts like allergies are in context even on the lighter fallback model, and `get_health_record` for the current version when the record changed or the answer depends on it. This is retrieval by tool call, not by embeddings. A record is small, so returning it whole (optionally filtered by section) is more reliable than similarity search. Embedding search becomes worthwhile once free-text notes and episode summaries accumulate (Phase 5).
+The agents read it two ways: a full copy at the start of each conversation (§5.2), so safety-relevant facts like allergies are in context even on the lighter fallback model, and `get_health_record` for the current version when the record changed or the answer depends on it. This is retrieval by tool call, not by embeddings. A record is small, so returning it whole (optionally filtered by section) is more reliable than similarity search. Embedding search is used where it pays off: over conversation summaries, which accumulate without bound (§6.1).
 
 Record text is patient-typed, so it is treated as data: it only ever appears inside tags or function responses, `<` and `>` are neutralized so an entry can't close a tag, and it never reaches a system instruction.
 
@@ -314,16 +314,27 @@ CREATE INDEX sessions_user_updated ON sessions (user_id, updated_at DESC);
 | Load messages | `graph.aget_state(config)` → `render_for_ui(messages, message_meta)` (text only, with agent attribution; tool traffic and context hidden) | ✓ |
 | History / checkpoints | `graph.aget_state_history(config)` → step, source, next, created_at, checkpoint_id | ✓ |
 | Rename / archive | `PATCH` | ✓ |
-| Delete | `checkpointer.adelete_thread(id)`, then the row (documents cascade). Phase 4–5 add Files API files and the episodes entry | ✓ (partial) |
+| Delete | `checkpointer.adelete_thread(id)`, the session's documents everywhere (Files API, extractions), its episode (and vector), then the row (documents cascade) | ✓ |
 | Run lease | Atomic `UPDATE ... SET running_until = now()+lease WHERE running_until IS NULL OR < now()`; 409 if held; released when the turn task ends; expires if a worker dies | ✓ |
-| Regenerate last answer | Find the snapshot whose `next == ("supervisor",)` (just after `load_context` added the user turn) and stream with input `None` from its config. LangGraph forks a new branch; the old branch stays in history | Phase 5 |
-| Resume an interrupt | `astream(Command(resume=value), config)` | Phase 3 |
-| Auto title | Currently the first message truncated to 20 chars (no model call, to save free-tier quota); optionally an LLM title later | ✓ / Phase 5 |
-| Episode summary | When a session goes idle or is archived, summarize it into `episodes` | Phase 5 |
+| Regenerate last answer | `POST /regenerate`: the newest checkpoint with `next == ("supervisor",)` whose last message is the patient's (a handoff re-entry ends on a tool response), streamed with input `None`. LangGraph forks a branch; the old one stays in history; side effects (a confirmed save) aren't undone. UI: "Try again" | ✓ |
+| Resume an interrupt | `astream(Command(resume=value), config)` | ✓ |
+| Auto title | The first message truncated to 40 chars at once, then an AI title (2–6 words, light model) after the turn while the title is still that default, so a rename always wins (`set_title_if`) | ✓ |
+| Episode summary | After a turn, in the background, at 4 messages and each time the conversation doubles; one retry after 20 s; then one other stale conversation is caught up (§6.1) | ✓ |
 
 Ownership check: every session endpoint verifies `sessions.user_id == auth user` before touching the graph, and returns 404 (not 403) on a mismatch.
 
 **Why the run lease:** two tabs, a double submit, or a retry hitting another worker would otherwise run two turns on one thread concurrently, interleaving checkpoint writes and history.
+
+### 6.1 Remembering past conversations
+
+Later conversations see **summaries**, not transcripts: one or two identifier-free sentences plus a topic, written by the light model from the patient/assistant text (`prompts/episode.md`, transcript in tags). The housekeeping task runs after the run lease is released and is tracked in `runs`, so shutdown waits for it. Emergency-only conversations make no model call.
+
+Two ways back in:
+
+1. **Recency, every time.** A new conversation's first user turn carries the 3 most recent summaries in `<patient_context>`.
+2. **Meaning, on demand.** `search_past_conversations {query}` (every specialist) embeds the query (`gemini-embedding-001`, 768 dims, `RETRIEVAL_QUERY`; summaries use `RETRIEVAL_DOCUMENT`; vectors normalized) and asks the store for the nearest summaries. Matches below cosine 0.77 are dropped: calibrated on a synthetic set where related queries scored 0.80–0.85 and unrelated summaries 0.67–0.74, so the agent isn't handed unrelated history. With no close match, no index, or an embedding failure, the tool returns the most recent summaries labeled as such (or shared-word matches without an index).
+
+The store's index config embeds only the `search_text` field, which only episodes carry, so health record and weight log writes never cost an embedding call. The vector table (`store_vectors`, pgvector, HNSW) is created by `migrate` and, idempotently, at API startup when a key is set. Measured live (2026-11-23): "blood fats test" → the cholesterol summary, "my joint hurts after jogging" → knee pain, "hay fever symptoms" → the cough summary, none sharing words with the query.
 
 ---
 
@@ -335,6 +346,7 @@ Ownership check: every session endpoint verifies `sessions.user_id == auth user`
 | `save_patient_info` | function | inquiry, report | `{field: enum[...], value, evidence}` → adds a health record entry. Consent via `interrupt()` (§5.3). Namespace from `runtime.context.user_id` | ✓ |
 | `get_health_record` | function | all specialists | `{sections: [...]}` (empty = all) → the caller's record as compact text (§5.4). Read-only | ✓ |
 | `get_nutrition_log` | function | nutrition | `{days}` (1–30) → plan, weights, meals, exercise, baseline, target, and daily balance, precomputed (§5.5). Read-only | ✓ |
+| `search_past_conversations` | function | all specialists | `{query}` → up to 3 earlier-conversation summaries by meaning (≥ 0.77), else the most recent, labeled (§6.1). Read-only | ✓ |
 | `search_medlineplus` | function (client-side) | knowledge | `{query}` (English terms) → up to 3 MedlinePlus health topics `{title, url, source, summary}`. See below | ✓ |
 | `get_report` | function | report | `{document_id}` → extraction from the store, ownership-checked | ✓ |
 | `ask_report` | function | report | `{document_id, question}` → stateless sub-call with the PDF (re-uploaded if expired), returns text with page refs | ✓ |
@@ -510,7 +522,7 @@ async def lifespan(app: FastAPI):
 | GET | `/api/sessions/{id}/checkpoints` | History | ✓ |
 | POST | `/api/sessions/{id}/chat` | **SSE**: run one turn `{text, attachments[]}` | ✓ |
 | POST | `/api/sessions/{id}/resume` | **SSE**: answer a consent prompt `{approved}` | ✓ |
-| POST | `/api/sessions/{id}/regenerate` | **SSE**: fork from before the last answer | Phase 5 |
+| POST | `/api/sessions/{id}/regenerate` | **SSE**: answer the latest message again (fork from before routing; 409 if no answer yet) | ✓ |
 | POST | `/api/documents` | Upload PDF (multipart `file`, optional `session_id`), returns 202 `{id, status}` | ✓ |
 | GET | `/api/documents` | The user's documents | ✓ |
 | GET | `/api/documents/{id}` | Status, error, extraction | ✓ |
@@ -519,6 +531,7 @@ async def lifespan(app: FastAPI):
 | POST | `/api/me/record` | Add `{section, text}` (one-value sections are replaced; 409 when full) | ✓ |
 | PATCH / DELETE | `/api/me/record/{entry_id}` | Edit `{text}` / remove one entry | ✓ |
 | DELETE | `/api/me/record` | Remove the whole record | ✓ |
+| GET | `/api/me/episodes` | Summaries of past conversations (read-only; deleting a conversation deletes its summary) | ✓ |
 | GET | `/api/me/weight?day=&days=` | Plan, the day with computed totals, latest weight, 7-day change, trend | ✓ |
 | PUT | `/api/me/weight/plan` | Set up or change the plan (safety-checked, §5.5) | ✓ |
 | PUT / DELETE | `/api/me/weight/days/{day}/weight` | Log / remove the day's weight | ✓ |
@@ -548,9 +561,9 @@ Auth in the MVP is the dev header `X-User-Id`, mapped to `user_id` and replaced 
 | Layer | What | How |
 |---|---|---|
 | Unit | Reducers, `render_for_agent`, `PartAccumulator`, red-flag rules, templates, tool error paths, MedlinePlus parsing/cache/rate limit, PDF validation, extraction pipeline, re-upload on expiry | pytest + `FakeLLM` (no network) |
-| Graph | Routing, emergency (zero LLM calls), handoff, hop limit, router fallback, tool budget, blocked/failed turns, memory injection, multi-turn persistence, stream events, consent approve/decline/unchanged, multiple prompts per turn, tool permissions, shared vs per-agent declarations, health record (append vs replace, every specialist reads it, caller-only, mid-conversation change notes), weight plan (hand-checked energy math, caps and floors, refused plans, carried-forward weight, requested-agent routing that red flags still beat, caller-only log), attachment routing, `get_report`/`ask_report` ownership, PDF never in history | Compile with `InMemorySaver` + `InMemoryStore` |
+| Graph | Routing, emergency (zero LLM calls), handoff, hop limit, router fallback, tool budget, blocked/failed turns, memory injection, multi-turn persistence, stream events, consent approve/decline/unchanged, multiple prompts per turn, tool permissions, shared vs per-agent declarations, health record (append vs replace, every specialist reads it, caller-only, mid-conversation change notes), weight plan (hand-checked energy math, caps and floors, refused plans, carried-forward weight, requested-agent routing that red flags still beat, caller-only log), regenerate (incl. after a handoff), summary schedule, recall by meaning / words / recency, only summaries embedded, attachment routing, `get_report`/`ask_report` ownership, PDF never in history | Compile with `InMemorySaver` + `InMemoryStore` |
 | Contract | Each agent's request carries the previous request's contents byte-identically, with signatures, identical system instruction and tools; Files API resumable upload and `generate_text` wire format | Real graph + real google-genai SDK + `httpx.MockTransport` |
-| Integration | API end to end, resume after a process restart, ownership, run lease, delete, 20 concurrent turns on a 3-connection pool, consent → resume → health record → next session → forget, the record page API, the weight plan API (estimates, typed calories, not-food, model down, MET at the logged weight, 30-day trend, delete), upload → extraction → attach → Results Guide → session-delete cleanup, upload validation | docker Postgres, `-m integration` |
+| Integration | API end to end, resume after a process restart, ownership, run lease, delete, 20 concurrent turns on a 3-connection pool, consent → resume → health record → next session → forget, the record page API, the weight plan API (estimates, typed calories, not-food, model down, MET at the logged weight, 30-day trend, delete), regenerate + AI titles (a rename wins) + summaries + delete, summary catch-up after a failure, upload → extraction → attach → Results Guide → session-delete cleanup, upload validation | docker Postgres, `-m integration` |
 | Live | Real API accepts stored history (incl. replay under a different system prompt and undeclared tools in history); real Files API upload + extraction | `-m live`, needs a key |
 | Evals | Emergency recall (100%, 93 cases zh/en incl. negation and educational negatives), routing accuracy (≥ 95% target, 36 cases), extraction field accuracy (synthetic CBC, lipid panel, invoice; `run_extraction.py`), answer groundedness (later) | `evals/` (synthetic only) |
 
@@ -563,8 +576,8 @@ Auth in the MVP is the dev header `X-User-Id`, mapped to `user_id` and replaced 
 - **Identity:** white and pine green, clinical. Tokens in `.streamlit/config.toml` (white `#FFFFFF`, mist `#F2F7F4`, pine `#0B5D45`, fern `#E3F1E9`, sage `#D3E3DA`, ink `#13221C`; emergency red `#B42318` only for emergency guidance). Fonts: Source Serif 4 for headings (a medical-journal register) and IBM Plex Sans for body. Layout CSS is in `frontend/style.css`.
 - **Signature:** a pine "Your AI care team" header listing the five roles (Care Navigator, Health Librarian, Results Guide, Nutrition Coach, Front Desk); it turns compact inside a conversation. The role handling the conversation is lit (and an Emergency chip appears for emergency turns), making the hub-and-spoke routing visible to the patient.
 - **Messages** render in keyed containers (`st-key-msg-u-*`, `-a-*`, `-e-*`) styled as a fern patient bubble, a white assistant card with a desk eyebrow, and a red-bordered emergency card. Streaming shows a three-dot typing indicator until the first token, plus tool status lines ("Checked MedlinePlus", "Checked your health record").
-- **Consent card** replaces the input while a prompt is pending (see §5.3).
-- **Health record page** (`?view=record`, linked from the sidebar with an entry count; the welcome view nudges while it's empty): "About you" fields plus six section cards in two columns, allergies and medications first. Each entry shows where it came from ("Added by you" / "From a conversation") with edit and remove; each card has an add box. Allergies get a thin amber top edge (red stays reserved for emergencies). Streamlit forms don't receive `st-key-*` classes, so add forms sit inside keyed containers for styling.
+- **Consent card** replaces the input while a prompt is pending (see §5.3). Under the latest reply, a quiet **Try again** regenerates it: the old reply is hidden while the new one streams in its place.
+- **Health record page** (`?view=record`, linked from the sidebar with an entry count; the welcome view nudges while it's empty): "About you" fields plus six section cards in two columns, allergies and medications first. Each entry shows where it came from ("Added by you" / "From a conversation") with edit and remove; each card has an add box. Allergies get a thin amber top edge (red stays reserved for emergencies). Streamlit forms don't receive `st-key-*` classes, so add forms sit inside keyed containers for styling. Below the cards, **From your past conversations** lists the summaries the team can recall (read-only), and says that deleting a conversation deletes its summary.
 - **Weight page** (`?view=weight`, `frontend/weight_page.py`): a setup form with the safety checks, then a day picker, stat tiles (weight with 7-day change, eaten with a meter against the target, burnt as baseline + exercise, balance), food grouped by meal with the AI's item breakdown, weight and exercise cards, a "Plan tomorrow" call-out, and two 30-day charts in Altair: weight as a single line with the goal as a labeled rule, and daily balance as diverging bars around zero (green `#1B8A5F` deficit, amber `#D9892B` surplus; the pair passed the dataviz palette validator for CVD separation, and the amber's low contrast is covered by bar direction and a table view). Every chart has hover tooltips and a table twin. Charts share one scale per chart, so a reference layer can't pull the axis to zero.
 
 ![Weight page](images/ui-weight.png)
@@ -585,5 +598,5 @@ Phases and checkboxes are tracked in [CLAUDE.md](../CLAUDE.md#roadmap--status). 
 2. **Hub-and-spoke** ✓: the UI shows which agent answered; a red-flag message returns the emergency template instantly
 3. **Tools + memory** ✓: the assistant asks permission to remember an allergy, and a new session knows it; knowledge answers cite MedlinePlus
 4. **Documents** ✓: upload a synthetic lab report and get abnormal values explained with page references
-5. **Records and sessions**: the patient keeps a health record every agent can read ✓; a weight plan with the AI Nutrition Coach ✓; next: regenerate an answer (fork), episode summaries, semantic search over the record
+5. **Records and sessions** ✓: a health record every agent can read; a weight plan with the AI Nutrition Coach; regenerate ("Try again"); AI titles; conversation summaries recalled by recency and by meaning
 6. **Hardening**: auth, rate limits, load test results for the pool, Docker image, evals in CI
