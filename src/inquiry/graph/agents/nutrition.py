@@ -1,0 +1,16 @@
+"""AI Nutrition Coach: weight plan feedback and meal ideas from the patient's own log.
+Tools: get_nutrition_log, get_health_record, handoff."""
+
+from inquiry import prompts
+from inquiry.graph.agents.base import AgentConfig
+from inquiry.tools.handoff import HANDOFF
+from inquiry.tools.health_record import GET_HEALTH_RECORD
+from inquiry.tools.nutrition import GET_NUTRITION_LOG
+
+NUTRITION = AgentConfig(
+    name="nutrition",
+    system_prompt=prompts.load("nutrition"),
+    tools=(GET_NUTRITION_LOG, GET_HEALTH_RECORD, HANDOFF),
+    # Advice must rest on the patient's actual numbers, even on a lighter fallback model.
+    must_start_with=("get_nutrition_log", "handoff"),
+)

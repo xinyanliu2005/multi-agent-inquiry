@@ -10,21 +10,28 @@ st.chat_message, so the styling doesn't depend on Streamlit's internal chat mark
 from __future__ import annotations
 
 import html
-import json
-import os
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import httpx
 import streamlit as st
 
-API_URL = os.environ.get("API_URL", "http://localhost:8000").rstrip("/")
-EMERGENCY_NUMBER = os.environ.get("EMERGENCY_NUMBER", "911")
-DEV_DEFAULT_USER = os.environ.get("DEV_DEFAULT_USER", "dev-user")  # until real auth (Phase 6)
+import weight_page
+from common import (
+    API_URL,
+    DEV_DEFAULT_USER,
+    EMERGENCY_NUMBER,
+    api,
+    flash,
+    short_date,
+    show_chat,
+    show_view,
+    sse,
+    svg,
+)
 
 
 @dataclass(frozen=True)
@@ -62,6 +69,14 @@ ROLES: dict[str, Role] = {
         '<path d="M7 3.5h7l4 4V20a.5.5 0 0 1-.5.5h-10A.5.5 0 0 1 7 20Z"/><path d="M14 3.5V8h4"/>'
         '<path d="M9.5 17v-3M12 17v-5.5M14.5 17v-2"/>',
     ),
+    "nutrition": Role(
+        "Nutrition Coach",
+        "Log your weight and meals, see calories in and out, and get ideas for what to eat "
+        "tomorrow.",
+        "Help me plan healthy meals for tomorrow.",
+        '<path d="M5.5 18.5C5.5 10 10.5 5.5 19 5c-.3 8.6-4.9 13.5-13.5 13.5Z"/>'
+        '<path d="M5.5 18.5 13.5 10.5"/>',
+    ),
     "general": Role(
         "Front Desk",
         "Questions about this service, what it can do, and what's in your health record.",
@@ -91,6 +106,7 @@ TOOL_STATUS = {
     "search_medlineplus": "Checked MedlinePlus",
     "save_patient_info": "Updated your health record",
     "get_health_record": "Checked your health record",
+    "get_nutrition_log": "Checked your weight and food log",
     "get_report": "Read your report",
     "ask_report": "Checked the original report",
     "handoff": "Handed to the right teammate",
@@ -106,41 +122,7 @@ st.set_page_config(
 CSS = (Path(__file__).with_name("style.css")).read_text(encoding="utf-8")
 
 
-# --- API ------------------------------------------------------------------------------
-
-
-def api(method: str, path: str, **kw: Any) -> httpx.Response:
-    headers = {"X-User-Id": st.session_state.user_id}
-    return httpx.request(method, f"{API_URL}{path}", headers=headers, timeout=30, **kw)
-
-
-def sse(path: str, body: dict[str, Any]) -> Iterator[tuple[str, dict[str, Any]]]:
-    headers = {"X-User-Id": st.session_state.user_id}
-    timeout = httpx.Timeout(180, connect=10)
-    with httpx.stream("POST", f"{API_URL}{path}", json=body, headers=headers, timeout=timeout) as r:
-        if r.status_code != 200:
-            r.read()
-            detail = r.json().get("detail", r.text) if r.content else r.reason_phrase
-            yield "error", {"text": f"Couldn't send that ({r.status_code}): {detail}"}
-            return
-        event, data_lines = "message", []
-        for line in r.iter_lines():
-            if line.startswith(":"):
-                continue
-            if line.startswith("event: "):
-                event = line[7:]
-            elif line.startswith("data: "):
-                data_lines.append(line[6:])
-            elif line == "" and data_lines:
-                yield event, json.loads("".join(data_lines))
-                event, data_lines = "message", []
-
-
 # --- pieces ---------------------------------------------------------------------------
-
-
-def svg(paths: str) -> str:
-    return f'<svg viewBox="0 0 24 24" aria-hidden="true">{paths}</svg>'
 
 
 def who(agent: str | None) -> str:
@@ -245,7 +227,7 @@ def welcome() -> None:
         "report (PDF) with the <b>+</b> button.</p></div>",
         unsafe_allow_html=True,
     )
-    keys = list(ROLES)
+    keys = [k for k in ROLES if k != "general"]
     for row in (keys[:2], keys[2:]):
         cols = st.columns(2, gap="medium")
         for col, key in zip(cols, row, strict=True):
@@ -257,15 +239,31 @@ def welcome() -> None:
                     f'</div></div></div><p class="role-blurb">{html.escape(role.blurb)}</p>',
                     unsafe_allow_html=True,
                 )
-                if st.button(
-                    f"“{role.example}”",
-                    key=f"ex-{key}",
-                    type="tertiary",
-                    icon=":material/arrow_forward:",
-                    width="stretch",
-                ):
-                    st.session_state.pending_prompt = role.example
-                    st.rerun()
+                example_button(key, role)
+    desk = ROLES["general"]
+    with st.container(key="frontdesk"):
+        text, button = st.columns([3.5, 1.5], vertical_alignment="center", gap="small")
+        text.markdown(
+            f'<div class="fd"><span class="role-ico">{svg(desk.icon)}</span><div>'
+            f"<b>AI {desk.name}</b>Questions about this service and your health record."
+            "</div></div>",
+            unsafe_allow_html=True,
+        )
+        with button:
+            example_button("general", desk)
+
+
+def example_button(key: str, role: Role) -> None:
+    """One-tap example; it goes straight to that role (no routing guess)."""
+    if st.button(
+        f"“{role.example}”",
+        key=f"ex-{key}",
+        type="tertiary",
+        icon=":material/arrow_forward:",
+        width="stretch",
+    ):
+        st.session_state.pending_prompt = (role.example, key)
+        st.rerun()
 
 
 def ensure_session() -> str:
@@ -306,7 +304,7 @@ def upload_reports(files: list[Any], sid: str) -> list[dict[str, Any]]:
     return ready
 
 
-def send(text: str, files: list[Any] | None = None) -> None:
+def send(text: str, files: list[Any] | None = None, agent: str | None = None) -> None:
     sid = ensure_session()
     with st.container(key="msg-u-live"):
         attachment_chips([f.name for f in files or []])
@@ -318,25 +316,10 @@ def send(text: str, files: list[Any] | None = None) -> None:
     body: dict[str, Any] = {"text": text or "Please explain my report."}
     if docs:
         body["attachments"] = [d["id"] for d in docs]
+    if agent:
+        body["agent"] = agent
     stream_reply(sse(f"/api/sessions/{sid}/chat", body))
     st.rerun()
-
-
-def short_date(iso: str | None) -> str:
-    try:
-        when = datetime.fromisoformat(iso or "")
-    except ValueError:
-        return ""
-    return f"{when:%b} {when.day}"
-
-
-def show_chat() -> None:
-    st.query_params.pop("view", None)
-    st.session_state.pop("editing", None)
-
-
-def show_record() -> None:
-    st.query_params["view"] = "record"
 
 
 def record_call(method: str, path: str, done: str, **kw: Any) -> None:
@@ -442,8 +425,7 @@ def about_card(sections: dict[str, dict[str, Any]]) -> None:
 
 
 def record_page(record: dict[str, Any], has_conversation: bool) -> None:
-    if flash := st.session_state.pop("flash", None):
-        st.toast(flash, icon=":material/check:")
+    flash()
     if st.button(
         "Back to the conversation" if has_conversation else "Start a conversation",
         icon=":material/arrow_back:",
@@ -495,13 +477,15 @@ try:
     sessions = api("GET", "/api/sessions").json()
     record = api("GET", "/api/me/record").json()
     documents = api("GET", "/api/documents").json()
+    weight = weight_page.fetch()
 except (httpx.HTTPError, ValueError):
     signage(None, compact=False)
     st.error(f"Can't reach the assistant service at {API_URL}. Start the API, then reload.")
     st.code("uv run uvicorn inquiry.api.main:app --reload", language="bash")
     st.stop()
 
-view = "record" if st.query_params.get("view") == "record" else "chat"
+view = st.query_params.get("view")
+view = view if view in ("record", "weight") else "chat"
 sid = st.session_state.session_id
 if sid and sid not in {s["id"] for s in sessions}:
     sid = st.session_state.session_id = None
@@ -554,9 +538,25 @@ with st.sidebar:
             type="tertiary",
             width="stretch",
         ):
-            show_record()
+            show_view("record")
             st.rerun()
         st.markdown(f'<div class="nav-sub">{html.escape(summary)}</div>', unsafe_allow_html=True)
+
+    side_label("Weight plan")
+    with st.container(key="nav-weight-on" if view == "weight" else "nav-weight"):
+        if st.button(
+            "Weight and food",
+            key="open-weight",
+            icon=":material/monitor_weight:",
+            type="tertiary",
+            width="stretch",
+        ):
+            show_view("weight")
+            st.rerun()
+        st.markdown(
+            f'<div class="nav-sub">{html.escape(weight_page.summary(weight))}</div>',
+            unsafe_allow_html=True,
+        )
 
     side_label("Reports")
     if not documents:
@@ -601,6 +601,10 @@ if view == "record":
     signage(None, compact=True)
     record_page(record, has_conversation=bool(sid))
     st.stop()
+if view == "weight":
+    signage(None, compact=True)
+    weight_page.render(weight, record, has_conversation=bool(sid))
+    st.stop()
 
 signage(current["last_agent"] if current else None, compact=bool(sid))
 
@@ -621,14 +625,15 @@ else:
                 type="tertiary",
                 width="stretch",
             ):
-                show_record()
+                show_view("record")
                 st.rerun()
 
 if pending:
     consent_card(sid or "", pending[0])
 
 if prompt := st.session_state.pop("pending_prompt", None):
-    send(prompt)
+    text, agent = prompt if isinstance(prompt, tuple) else (prompt, None)
+    send(text, agent=agent)
 
 placeholder = "Answer the question above to continue" if pending else "Message your AI care team"
 submitted = st.chat_input(

@@ -5,7 +5,8 @@ compiles it once per process with the shared saver and store (invariant 6).
                                        ├─► inquiry   ⇄ inquiry_tools   ─┐
                                        ├─► knowledge ⇄ knowledge_tools ─┤→ END
                                        ├─► report    ⇄ report_tools    ─┤   (handoff:
-                                       └─► general   ⇄ general_tools   ─┘    *_tools → supervisor)
+                                       ├─► nutrition ⇄ nutrition_tools ─┤    *_tools → supervisor)
+                                       └─► general   ⇄ general_tools   ─┘
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from inquiry.graph.agents.base import AgentConfig, add_agent
 from inquiry.graph.agents.general import GENERAL
 from inquiry.graph.agents.inquiry import INQUIRY
 from inquiry.graph.agents.knowledge import KNOWLEDGE
+from inquiry.graph.agents.nutrition import NUTRITION
 from inquiry.graph.agents.report import REPORT
 from inquiry.graph.emergency import emergency
 from inquiry.graph.load_context import load_context
@@ -28,7 +30,7 @@ from inquiry.graph.supervisor import DESTINATIONS, make_supervisor
 from inquiry.llm.client import LLMClient
 from inquiry.tools.base import ToolServices
 
-AGENTS: tuple[AgentConfig, ...] = (INQUIRY, KNOWLEDGE, REPORT, GENERAL)
+AGENTS: tuple[AgentConfig, ...] = (INQUIRY, KNOWLEDGE, REPORT, NUTRITION, GENERAL)
 
 
 def shared_declarations(agents: tuple[AgentConfig, ...]) -> tuple[dict[str, Any], ...]:

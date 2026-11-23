@@ -21,11 +21,12 @@ from inquiry.llm.client import GeminiClient, LLMError
 CASES = Path(__file__).with_name("routing.jsonl")
 
 
-async def main(limit: int | None, delay_s: float) -> None:
+async def main(limit: int | None, delay_s: float, tail: int | None = None) -> None:
     settings = get_settings()
     llm = GeminiClient.from_settings(settings)
     cases = [json.loads(line) for line in CASES.read_text("utf-8").splitlines() if line.strip()]
     cases = cases[:limit] if limit else cases
+    cases = cases[-tail:] if tail else cases  # e.g. just the newest cases
     correct, errors, confusion = 0, 0, Counter[tuple[str, str]]()
     for case in cases:
         prompt = (
@@ -62,5 +63,6 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--limit", type=int)
     p.add_argument("--delay", type=float, default=1.0, help="seconds between calls (rate limits)")
+    p.add_argument("--tail", type=int, help="only the last N cases")
     a = p.parse_args()
-    asyncio.run(main(a.limit, a.delay))
+    asyncio.run(main(a.limit, a.delay, a.tail))

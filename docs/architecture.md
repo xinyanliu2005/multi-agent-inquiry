@@ -125,6 +125,7 @@ flowchart TD
 | **inquiry** · *AI Care Navigator* | Collect symptoms step by step, assess urgency, recommend a department | `save_patient_info`, `get_health_record`, `handoff` | `gemini-3.8-flash` / medium | One or two focused follow-up questions per turn, then a structured summary and department suggestion |
 | **knowledge** · *AI Health Librarian* | General medical knowledge questions | `search_medlineplus`, `get_health_record`, `handoff` | `gemini-3.8-flash` / medium | Plain-language answer citing the MedlinePlus pages it used |
 | **report** · *AI Results Guide* | Explain reports: abnormal values, what they generally mean, what to ask the doctor | `get_report`, `ask_report`, `save_patient_info`, `get_health_record`, `handoff` | `gemini-3.8-flash` / medium | Walkthrough of flagged values with page references |
+| **nutrition** · *AI Nutrition Coach* | Review the patient's weight/food/exercise log and plan tomorrow's meals within the computed target | `get_nutrition_log` (forced first), `get_health_record`, `handoff` | `gemini-3.8-flash` / medium | Two-to-three-sentence review, then four meals with approximate calories; kind, never shaming |
 | **general** · *AI Front Desk* | Greetings, how to use the service, hospital FAQ, off-topic, fallback route, "what's in my record?" | `get_health_record`, `handoff` | `gemini-3.8-flash` / low | Short and friendly. Steers medical questions back through handoff. |
 | **emergency** | Immediate safety response | none | n/a | Fixed, localized template (911 / nearest ER / crisis line 988 by default) |
 
@@ -236,6 +237,8 @@ class InquiryState(TypedDict, total=False):  # checkpointed
 | `("patients", user_id, "profile")` (the health record) | section for one-value sections (`sex`), else `<section>-<10 hex>` | `{section, text, source, evidence?, session_id?, created_at, updated_at}` |
 | `("patients", user_id, "reports")` | document id | `{filename, report_type, date, extraction: MedicalReport, summary}` |
 | `("patients", user_id, "episodes")` | thread id | `{summary, chief_complaint, triage_level, department, ended_at}` |
+| `("patients", user_id, "weight_plan")` | `plan` | `{height_cm, birth_year, sex, activity, goal_kg, pace_kg_week, units, screening_ok, updated_at}` |
+| `("patients", user_id, "weight_log")` | `w-<day>`, `f-<day>-<hex>`, `x-<day>-<hex>` | weight `{kind, day, weight_kg}`; food `{kind, day, meal, text, items, kcal, source, confidence, note}`; exercise `{kind, day, text, activity, minutes, met, kcal, source}` |
 
 Items written before the health record existed (`{value, ...}` keyed by field) are read as entries of that field, so no migration was needed. Semantic search over the record and episodes (pgvector, `PostgresIndexConfig`) is planned for Phase 5 using `gemini-embedding-001`, which is free on the Gemini API free tier. That resolves the old "no embeddings endpoint" problem.
 
@@ -265,6 +268,24 @@ Patients keep their own record: "About you" (age range, sex, pregnancy status; o
 The agents read it two ways: a full copy at the start of each conversation (§5.2), so safety-relevant facts like allergies are in context even on the lighter fallback model, and `get_health_record` for the current version when the record changed or the answer depends on it. This is retrieval by tool call, not by embeddings. A record is small, so returning it whole (optionally filtered by section) is more reliable than similarity search. Embedding search becomes worthwhile once free-text notes and episode summaries accumulate (Phase 5).
 
 Record text is patient-typed, so it is treated as data: it only ever appears inside tags or function responses, `<` and `>` are neutralized so an entry can't close a tag, and it never reaches a system instruction.
+
+### 5.5 The weight plan
+
+The patient logs weight, food, and exercise on the Weight page; the AI Nutrition Coach reviews it on request ("Plan tomorrow"). The split of work is deliberate: **the model reads text and writes advice; code does every number.**
+
+| Quantity | How it is computed (`nutrition/energy.py`) |
+|---|---|
+| Baseline burn | Mifflin-St Jeor BMR (weight that day, carried forward from the last weigh-in; height; age from birth year; sex, or the average of both formulas for "prefer not to say") × a daily-activity factor (1.2 / 1.375 / 1.55 / 1.725). The factor describes daily life only, because workouts are logged separately |
+| Exercise | The model returns activity, minutes, and a Compendium MET value; code computes net calories `(MET − 1) × 3.5 × kg / 200 × min` at the patient's weight that day (resting burn is already in the baseline) |
+| Food | The model splits a description into items with calories (Flash-Lite, structured output, `confidence`); the patient can edit any total or type calories to skip the model |
+| Target intake | Baseline − pace × 7,700 kcal/kg ÷ 7, with the deficit capped at 1,000 kcal/day and the target never below 1,200 kcal (women) / 1,500 kcal (men or unspecified); no deficit once the goal is reached |
+| Balance | Eaten − (baseline + exercise); shown only for days with food logged, so an empty day never looks like a deficit |
+
+**Safety is enforced in code, not only in the prompt.** `PUT /api/me/weight/plan` refuses (422, in plain words) anyone under 18, anyone who doesn't confirm the screening checkbox (pregnancy or breastfeeding, a current or past eating disorder), goals below BMI 18.5 (the minimum is shown in both units), and paces above 1 kg (~2 lb) a week. The coach prompt adds: never suggest eating below the target, fasting, purging, or diet pills; respond to signs of disordered eating with care and a referral instead of calorie advice; check the health record for allergies, conditions, and diet-sensitive medicines first. Red flags still run before any agent, including when the UI requests the coach.
+
+**Data.** The plan and log live in the long-term store (§5.1), one item per entry, so editing one meal never rewrites a day and deleting a user still means deleting `("patients", user_id, ...)`. `day` is stored as an 8-digit number (`20261123`): LangGraph's in-memory store compares range filters numerically and the Postgres store compares them as text, and a fixed width makes both orders identical.
+
+**The coach.** `get_nutrition_log` returns the plan and the last 1–30 days as compact text with every number precomputed (in the patient's units). Like the Librarian's search, it is forced as the coach's first call of a turn (Gemini mode `ANY`), so advice always rests on the actual log even on a fallback model. "Plan tomorrow" starts a new conversation with `ChatIn.agent = "nutrition"`; the supervisor honors that after the red-flag check, without a router call.
 
 ---
 
@@ -313,6 +334,7 @@ Ownership check: every session endpoint verifies `sessions.user_id == auth user`
 | `handoff` | function | all specialists | `{reason}` → back to the supervisor | ✓ |
 | `save_patient_info` | function | inquiry, report | `{field: enum[...], value, evidence}` → adds a health record entry. Consent via `interrupt()` (§5.3). Namespace from `runtime.context.user_id` | ✓ |
 | `get_health_record` | function | all specialists | `{sections: [...]}` (empty = all) → the caller's record as compact text (§5.4). Read-only | ✓ |
+| `get_nutrition_log` | function | nutrition | `{days}` (1–30) → plan, weights, meals, exercise, baseline, target, and daily balance, precomputed (§5.5). Read-only | ✓ |
 | `search_medlineplus` | function (client-side) | knowledge | `{query}` (English terms) → up to 3 MedlinePlus health topics `{title, url, source, summary}`. See below | ✓ |
 | `get_report` | function | report | `{document_id}` → extraction from the store, ownership-checked | ✓ |
 | `ask_report` | function | report | `{document_id, question}` → stateless sub-call with the PDF (re-uploaded if expired), returns text with page refs | ✓ |
@@ -497,6 +519,13 @@ async def lifespan(app: FastAPI):
 | POST | `/api/me/record` | Add `{section, text}` (one-value sections are replaced; 409 when full) | ✓ |
 | PATCH / DELETE | `/api/me/record/{entry_id}` | Edit `{text}` / remove one entry | ✓ |
 | DELETE | `/api/me/record` | Remove the whole record | ✓ |
+| GET | `/api/me/weight?day=&days=` | Plan, the day with computed totals, latest weight, 7-day change, trend | ✓ |
+| PUT | `/api/me/weight/plan` | Set up or change the plan (safety-checked, §5.5) | ✓ |
+| PUT / DELETE | `/api/me/weight/days/{day}/weight` | Log / remove the day's weight | ✓ |
+| POST | `/api/me/weight/days/{day}/food` | `{meal, text, kcal?}`: model estimate unless `kcal` given (422 not food, 503 estimate failed) | ✓ |
+| POST | `/api/me/weight/days/{day}/exercise` | `{text, kcal?}`: MET estimate at the logged weight (409 before any weight) | ✓ |
+| PATCH / DELETE | `/api/me/weight/entries/{id}` | Edit calories/text/meal, or remove an entry | ✓ |
+| DELETE | `/api/me/weight` | The plan and the whole log | ✓ |
 | GET | `/healthz` | DB + pool stats + whether the LLM is configured | ✓ |
 
 Auth in the MVP is the dev header `X-User-Id`, mapped to `user_id` and replaced by JWT in Phase 6. `user_id` reaches the graph only through `RunContext`.
@@ -519,9 +548,9 @@ Auth in the MVP is the dev header `X-User-Id`, mapped to `user_id` and replaced 
 | Layer | What | How |
 |---|---|---|
 | Unit | Reducers, `render_for_agent`, `PartAccumulator`, red-flag rules, templates, tool error paths, MedlinePlus parsing/cache/rate limit, PDF validation, extraction pipeline, re-upload on expiry | pytest + `FakeLLM` (no network) |
-| Graph | Routing, emergency (zero LLM calls), handoff, hop limit, router fallback, tool budget, blocked/failed turns, memory injection, multi-turn persistence, stream events, consent approve/decline/unchanged, multiple prompts per turn, tool permissions, shared vs per-agent declarations, health record (append vs replace, every specialist reads it, caller-only, mid-conversation change notes), attachment routing, `get_report`/`ask_report` ownership, PDF never in history | Compile with `InMemorySaver` + `InMemoryStore` |
+| Graph | Routing, emergency (zero LLM calls), handoff, hop limit, router fallback, tool budget, blocked/failed turns, memory injection, multi-turn persistence, stream events, consent approve/decline/unchanged, multiple prompts per turn, tool permissions, shared vs per-agent declarations, health record (append vs replace, every specialist reads it, caller-only, mid-conversation change notes), weight plan (hand-checked energy math, caps and floors, refused plans, carried-forward weight, requested-agent routing that red flags still beat, caller-only log), attachment routing, `get_report`/`ask_report` ownership, PDF never in history | Compile with `InMemorySaver` + `InMemoryStore` |
 | Contract | Each agent's request carries the previous request's contents byte-identically, with signatures, identical system instruction and tools; Files API resumable upload and `generate_text` wire format | Real graph + real google-genai SDK + `httpx.MockTransport` |
-| Integration | API end to end, resume after a process restart, ownership, run lease, delete, 20 concurrent turns on a 3-connection pool, consent → resume → health record → next session → forget, the record page API, upload → extraction → attach → Results Guide → session-delete cleanup, upload validation | docker Postgres, `-m integration` |
+| Integration | API end to end, resume after a process restart, ownership, run lease, delete, 20 concurrent turns on a 3-connection pool, consent → resume → health record → next session → forget, the record page API, the weight plan API (estimates, typed calories, not-food, model down, MET at the logged weight, 30-day trend, delete), upload → extraction → attach → Results Guide → session-delete cleanup, upload validation | docker Postgres, `-m integration` |
 | Live | Real API accepts stored history (incl. replay under a different system prompt and undeclared tools in history); real Files API upload + extraction | `-m live`, needs a key |
 | Evals | Emergency recall (100%, 93 cases zh/en incl. negation and educational negatives), routing accuracy (≥ 95% target, 36 cases), extraction field accuracy (synthetic CBC, lipid panel, invoice; `run_extraction.py`), answer groundedness (later) | `evals/` (synthetic only) |
 
@@ -532,17 +561,20 @@ Auth in the MVP is the dev header `X-User-Id`, mapped to `user_id` and replaced 
 ![Welcome view](images/ui-welcome.png)
 
 - **Identity:** white and pine green, clinical. Tokens in `.streamlit/config.toml` (white `#FFFFFF`, mist `#F2F7F4`, pine `#0B5D45`, fern `#E3F1E9`, sage `#D3E3DA`, ink `#13221C`; emergency red `#B42318` only for emergency guidance). Fonts: Source Serif 4 for headings (a medical-journal register) and IBM Plex Sans for body. Layout CSS is in `frontend/style.css`.
-- **Signature:** a pine "Your AI care team" header listing the four roles (Care Navigator, Health Librarian, Results Guide, Front Desk); it turns compact inside a conversation. The role handling the conversation is lit (and an Emergency chip appears for emergency turns), making the hub-and-spoke routing visible to the patient.
+- **Signature:** a pine "Your AI care team" header listing the five roles (Care Navigator, Health Librarian, Results Guide, Nutrition Coach, Front Desk); it turns compact inside a conversation. The role handling the conversation is lit (and an Emergency chip appears for emergency turns), making the hub-and-spoke routing visible to the patient.
 - **Messages** render in keyed containers (`st-key-msg-u-*`, `-a-*`, `-e-*`) styled as a fern patient bubble, a white assistant card with a desk eyebrow, and a red-bordered emergency card. Streaming shows a three-dot typing indicator until the first token, plus tool status lines ("Checked MedlinePlus", "Checked your health record").
 - **Consent card** replaces the input while a prompt is pending (see §5.3).
 - **Health record page** (`?view=record`, linked from the sidebar with an entry count; the welcome view nudges while it's empty): "About you" fields plus six section cards in two columns, allergies and medications first. Each entry shows where it came from ("Added by you" / "From a conversation") with edit and remove; each card has an add box. Allergies get a thin amber top edge (red stays reserved for emergencies). Streamlit forms don't receive `st-key-*` classes, so add forms sit inside keyed containers for styling.
+- **Weight page** (`?view=weight`, `frontend/weight_page.py`): a setup form with the safety checks, then a day picker, stat tiles (weight with 7-day change, eaten with a meter against the target, burnt as baseline + exercise, balance), food grouped by meal with the AI's item breakdown, weight and exercise cards, a "Plan tomorrow" call-out, and two 30-day charts in Altair: weight as a single line with the goal as a labeled rule, and daily balance as diverging bars around zero (green `#1B8A5F` deficit, amber `#D9892B` surplus; the pair passed the dataviz palette validator for CVD separation, and the amber's low contrast is covered by bar direction and a table view). Every chart has hover tooltips and a table twin. Charts share one scale per chart, so a reference layer can't pull the axis to zero.
+
+![Weight page](images/ui-weight.png)
 
 ![Health record](images/ui-record.png)
 - **Reports:** attach PDFs with the **+** in the chat input; the UI uploads, shows "Reading your report…" until extraction finishes, then sends the turn with the attachments. Messages show a PDF chip; the sidebar lists reports with Remove.
-- **Role icons:** compass (Care Navigator), open book (Health Librarian), report with chart (Results Guide), speech bubble (Front Desk), drawn as inline SVG line icons. Each appears on its welcome card and as the avatar on its replies; emergency replies use a red warning avatar.
-- **Welcome view:** "How can we help today?" plus four "meet your AI care team" cards, each with a one-tap example question.
+- **Role icons:** compass (Care Navigator), open book (Health Librarian), leaf (Nutrition Coach), report with chart (Results Guide), speech bubble (Front Desk), drawn as inline SVG line icons. Each appears on its welcome card and as the avatar on its replies; emergency replies use a red warning avatar.
+- **Welcome view:** "How can we help today?" plus four "meet your AI care team" cards (the specialists) and a slim Front Desk strip, each with a one-tap example that goes straight to that role (`ChatIn.agent`). It fits a 1080 px window without the chat container scrolling; Streamlit scrolls chat pages to the bottom, so any overflow hides the header.
 - **Polish:** three-dot typing indicator, gentle entrance animation for new messages (disabled under reduced motion), raised message box, card-style sidebar items with status pills, faint mint glow behind the header. `?c=<session id>` deep-links a conversation. The dev user switcher is under "Developer". `toolbarMode = "minimal"` hides Streamlit's Deploy/dev menu.
-- More screenshots: `docs/images/ui-report.png`, `ui-consent.png`, `ui-knowledge.png`, `ui-emergency.png`, `ui-mobile.png`, `ui-record.png`.
+- More screenshots: `docs/images/ui-report.png`, `ui-consent.png`, `ui-knowledge.png`, `ui-emergency.png`, `ui-mobile.png`, `ui-record.png`, `ui-nutrition.png` (a real Gemini reply from the coach).
 
 ## 15. Roadmap
 
@@ -553,5 +585,5 @@ Phases and checkboxes are tracked in [CLAUDE.md](../CLAUDE.md#roadmap--status). 
 2. **Hub-and-spoke** ✓: the UI shows which agent answered; a red-flag message returns the emergency template instantly
 3. **Tools + memory** ✓: the assistant asks permission to remember an allergy, and a new session knows it; knowledge answers cite MedlinePlus
 4. **Documents** ✓: upload a synthetic lab report and get abnormal values explained with page references
-5. **Records and sessions**: the patient keeps a health record every agent can read ✓; next: regenerate an answer (fork), episode summaries, semantic search over the record
+5. **Records and sessions**: the patient keeps a health record every agent can read ✓; a weight plan with the AI Nutrition Coach ✓; next: regenerate an answer (fork), episode summaries, semantic search over the record
 6. **Hardening**: auth, rate limits, load test results for the pool, Docker image, evals in CI

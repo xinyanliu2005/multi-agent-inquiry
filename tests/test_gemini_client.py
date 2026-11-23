@@ -274,7 +274,13 @@ async def test_generate_json_uses_structured_output():
     gen = body["generationConfig"]
     assert gen["responseMimeType"] == "application/json"
     schema = gen["responseJsonSchema"]
-    assert schema["properties"]["agent"]["enum"] == ["inquiry", "knowledge", "report", "general"]
+    assert schema["properties"]["agent"]["enum"] == [
+        "inquiry",
+        "knowledge",
+        "report",
+        "nutrition",
+        "general",
+    ]
     assert "title" not in json.dumps(schema)
 
 

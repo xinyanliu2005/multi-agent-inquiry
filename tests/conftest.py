@@ -54,6 +54,7 @@ class FakeLLM:
     calls: list[dict[str, Any]] = field(default_factory=list)
     configured: bool = False
     extractions: deque[Any] = field(default_factory=deque)  # generate_json(label="extraction")
+    estimates: deque[Any] = field(default_factory=deque)  # generate_json(label="*_estimate")
     texts: deque[Any] = field(default_factory=deque)  # generate_text
     uploads: list[dict[str, Any]] = field(default_factory=list)
     deleted: list[str] = field(default_factory=list)
@@ -116,7 +117,12 @@ class FakeLLM:
         self.calls.append(
             {"label": label, "model": model, "system": system, "contents": list(contents)}
         )
-        queue = self.extractions if label == "extraction" else self.routes
+        if label == "extraction":
+            queue = self.extractions
+        elif label.endswith("_estimate"):
+            queue = self.estimates
+        else:
+            queue = self.routes
         if not queue:
             raise AssertionError(f"no scripted {label} result left")
         value = queue.popleft()

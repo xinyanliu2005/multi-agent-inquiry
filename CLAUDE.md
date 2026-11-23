@@ -4,7 +4,7 @@ Project memory for Claude Code and contributors. Read it at the start of every s
 
 ## What this is
 
-**Multi-Agent Medical Inquiry Assistant** (智能医疗客服系统), a production-grade LangGraph application on the **Gemini API**. The product is in **English** (US defaults); Chinese input still works because red flags are bilingual and agents reply in the patient's language. Patients describe symptoms, ask medical questions, upload lab or exam reports (PDF), keep a health record the agents read, and get help from a team of specialist agents coordinated by a supervisor. Conversations persist across sessions, and the system remembers patient facts (with consent) between sessions.
+**Multi-Agent Medical Inquiry Assistant** (智能医疗客服系统), a production-grade LangGraph application on the **Gemini API**. The product is in **English** (US defaults); Chinese input still works because red flags are bilingual and agents reply in the patient's language. Patients describe symptoms, ask medical questions, upload lab or exam reports (PDF), keep a health record the agents read, track weight and meals with an AI Nutrition Coach, and get help from a team of specialist agents coordinated by a supervisor. Conversations persist across sessions, and the system remembers patient facts (with consent) between sessions.
 
 | Capability | Implementation |
 |---|---|
@@ -13,11 +13,10 @@ Project memory for Claude Code and contributors. Read it at the start of every s
 | Session management (会话管理) | App-owned `sessions` table + checkpoints: list, resume, history, fork/regenerate, delete, per-session run lease |
 | Tool calling (工具调用) | Gemini function calling: `handoff`, consent-gated `save_patient_info`, `get_health_record`, `search_medlineplus` (NIH), `get_report`, `ask_report` |
 | Document processing (文档处理) | PDF attached in chat → validated, bytes in Postgres → Gemini Files API (re-uploaded on demand) → schema-validated extraction → AI Results Guide |
+| Weight plan (体重管理) | Daily weight, food (AI-estimated calories, editable) and exercise log; the energy math is code (Mifflin-St Jeor, MET), and the AI Nutrition Coach plans tomorrow's meals |
 | Production connection pool (生产级连接池) | One `psycopg_pool.AsyncConnectionPool` per process, shared by saver, store, and app queries |
 
-**Status:** Phases 0–4 are built and tested (see [Roadmap](#roadmap--status)). The live Gemini checks passed on 2026-11-22. UI screenshots: `docs/images/`.
-
-**Full design:** [docs/architecture.md](docs/architecture.md). **LangGraph concepts and technical value:** [docs/langgraph-walkthrough.md](docs/langgraph-walkthrough.md).
+**Status:** Phases 0–4 are built and tested; Phase 5 is under way (health record and weight plan done) (see [Roadmap](#roadmap--status)). The live Gemini checks passed on 2026-11-22. UI screenshots: `docs/images/`. **Full design:** [docs/architecture.md](docs/architecture.md). **LangGraph concepts and technical value:** [docs/langgraph-walkthrough.md](docs/langgraph-walkthrough.md).
 
 ## Tech stack
 
@@ -26,10 +25,8 @@ Versions current on PyPI on 2026-11-21. Minimums pinned in `pyproject.toml`; `uv
 - Python 3.12, managed with **uv**
 - **langgraph** 1.2.x, **langgraph-checkpoint-postgres** 3.2.x, **langgraph-cli** for `langgraph dev` / Studio
 - **google-genai** 3.6.x (official Google Gen AI SDK, `generateContent` API), called directly, not through LangChain wrappers
-- **psycopg** 3.3 + **psycopg-pool** 3.3; **PostgreSQL 17 + pgvector** (`pgvector/pgvector:pg17`)
-- **FastAPI** + Uvicorn, SSE via `StreamingResponse`; **pydantic** v2 + **pydantic-settings**
-- **pypdf** for page counting and validation only; Gemini reads PDF content natively
-- Frontend: **Streamlit** (MVP). Tooling: ruff, pyright, pytest + pytest-asyncio
+- **psycopg** 3.3 + **psycopg-pool** 3.3; **PostgreSQL 17 + pgvector** (`pgvector/pgvector:pg17`); **FastAPI** + Uvicorn, SSE via `StreamingResponse`; **pydantic** v2 + **pydantic-settings**
+- **pypdf** for page counting and validation only (Gemini reads PDFs natively). Frontend: **Streamlit** (MVP) + Altair charts. Tooling: ruff, pyright, pytest + pytest-asyncio
 
 **Models (free tier):** specialists use `gemini-3.8-flash` (stable). The supervisor router uses `gemini-3.5-flash-lite`, because free-tier limits are per model, so the router gets its own quota bucket. On 429, 503, or a timeout the client moves down the `MODEL_FALLBACK` chain (`gemini-3.5-flash-lite,gemini-3.1-flash-lite`, two separate quota buckets). Tune `thinking_level` per agent before changing models. Gemini 4 and `gemini-3.1-pro-preview` are paid-only.
 
@@ -49,16 +46,18 @@ Graph (one run per user turn):
   START → load_context → supervisor ─┬─► emergency ───────────────────────────────► END
                                      ├─► inquiry   ⇄ [inquiry_confirm →] inquiry_tools ─┐
                                      ├─► knowledge ⇄ knowledge_tools                    ─┤ node groups built by one factory
-                                     ├─► report    ⇄ [report_confirm →]  report_tools   ─┤ ([*_confirm] = interrupt() for consent)
+                                     ├─► report    ⇄ [report_confirm →]  report_tools   ─┤
+                                     ├─► nutrition ⇄ nutrition_tools                    ─┤ ([*_confirm] = interrupt() for consent)
                                      └─► general   ⇄ general_tools                      ─┘ → END  (handoff: *_tools → supervisor, max 2 hops)
 ```
 
 - **load_context**: resets per-turn counters and composes the turn's single user `Content`. On a thread's first turn it adds the health record as a tagged `<patient_context>` part; on later turns, a `<health_record_updated>` part names sections the patient changed since (`record_seen` in state; the conversation's own consent saves don't count).
-- **supervisor**: deterministic checks first (red flags → `emergency`; attachments → `report`; hop limit → `general`), then an LLM router with structured output `{agent, risk_level, reason}` on a fresh one-message request. If the router fails, a patient mid-conversation stays with the current specialist; otherwise the turn goes to `general`.
+- **supervisor**: deterministic checks first (red flags → `emergency`; attachments → `report`; a UI-requested specialist (`ChatIn.agent`, e.g. "Plan tomorrow") → that specialist; hop limit → `general`), then an LLM router with structured output `{agent, risk_level, reason}` on a fresh one-message request. If the router fails, a patient mid-conversation stays with the current specialist; otherwise the turn goes to `general`.
 Patients see the specialists as an **AI care team** (no licensed titles such as doctor or nurse; see Decision log):
 - **inquiry** = *AI Care Navigator*: multi-turn symptom collection, triage level, where to get care. Tools: `save_patient_info`, `get_health_record`, `handoff`.
 - **knowledge** = *AI Health Librarian*: health Q&A citing MedlinePlus. Tools: `search_medlineplus`, `get_health_record`, `handoff`.
 - **report** = *AI Results Guide*: explains uploaded or typed lab/exam reports with page references. Tools: `get_report`, `ask_report`, `save_patient_info`, `get_health_record`, `handoff`.
+- **nutrition** = *AI Nutrition Coach*: weight plan feedback and tomorrow's meals from the patient's own log. Tools: `get_nutrition_log` (forced first, like the Librarian's search), `get_health_record`, `handoff`.
 - **general** = *AI Front Desk*: greetings, service FAQ, off-topic, and the fallback route. Tools: `get_health_record`, `handoff`.
 - **emergency**: fixed localized template (911 and the 988 crisis line by default, configurable), no LLM call.
 
@@ -73,21 +72,20 @@ src/inquiry/
   documents/             # validate.py (upload checks), schema.py (MedicalReport), pipeline.py (upload, extract)
   llm/client.py          # LLMClient protocol + GeminiClient (streaming, fallback, finish reasons)
   llm/history.py         # render_for_agent() (the ONLY history prep) + router/UI renderers
-  graph/state.py         # InquiryState, RunContext, append_only reducer, add_message
-  graph/builder.py       # build_graph() → StateGraph (compiled in api lifespan)
-  graph/studio.py        # graph for `langgraph dev`
+  graph/state.py  graph/builder.py (build_graph(), compiled in the lifespan)  graph/studio.py (`langgraph dev`)
   graph/load_context.py  graph/supervisor.py  graph/emergency.py
   graph/agents/base.py   # AgentConfig + add_agent() factory (call_model, confirm, run_tools)
-  graph/agents/{inquiry,knowledge,report,general}.py
+  graph/agents/{inquiry,knowledge,report,nutrition,general}.py
   tools/base.py          # Tool, ToolContext, ToolResult (needs_confirmation, precheck)
-  tools/{handoff,patient_info,health_record,medlineplus,reports}.py
+  tools/{handoff,patient_info,health_record,medlineplus,reports,nutrition}.py
+  nutrition/             # energy.py (BMR, targets, MET, safety checks), log.py (store), estimate.py (text → JSON)
   memory/long_term.py    # namespaces, health record entries, first-turn context, change notes
   prompts/*.md           # agent prompts + _safety.md, extraction.md, report_qa.md (loaded once)
   safety/red_flags.py    # deterministic emergency patterns (zh + en)
   safety/templates.py    # emergency + fallback replies
   api/main.py            # FastAPI app + lifespan;  api/streaming.py (background turn → SSE)
-  api/routes/            # health, sessions, chat (+resume), record, documents
-frontend/app.py          # Streamlit client;  frontend/style.css (layout CSS)
+  api/routes/            # health, sessions, chat (+resume), record, weight, documents
+frontend/app.py          # Streamlit client (+ weight_page.py, common.py);  frontend/style.css (layout CSS)
 .streamlit/config.toml   # UI theme tokens (colors, fonts, toolbar)
 migrations/*.sql         # app-owned tables only
 tests/ (unit, graph, contract; pdfgen.py = synthetic PDFs) tests/integration/ tests/live/   evals/   docs/images/
@@ -143,12 +141,14 @@ Check the current docs (ai.google.dev redirects to aistudio.google.com/docs) or 
 - Every session endpoint checks ownership (404 on mismatch). Dev auth is the `X-User-Id` header until Phase 6 (JWT).
 - SSE events are `start`, `route`, `token`, `replace`, `tool`, `error`, `interrupt`, `done`, plus a `: ping` heartbeat every 15 s. The `interrupt` payload is `{type: "confirm_save", field, label, value, agent, call}`.
 - `POST /api/sessions/{id}/resume {approved}` answers the pending prompt (409 if none). Health record: `GET /api/me/record` (all sections in display order), `POST` `{section, text}` (201; one-value sections are replaced; 409 when full), `PATCH /{entry_id}` `{text}`, `DELETE /{entry_id}`, `DELETE` (everything). Text is cleaned to one line, ≤ 300 chars (422).
+- Weight plan: `GET /api/me/weight?day=&days=` (plan, the day with calculated totals, trend), `PUT /plan` (safety-checked: adult, screening, goal BMI ≥ 18.5, ≤ 1 kg/week; 422 explains), `PUT|DELETE /days/{day}/weight`, `POST /days/{day}/food` `{meal, text, kcal?}` and `/exercise` `{text, kcal?}` (model estimate unless `kcal` given; 422 not food, 503 estimate failed, 409 exercise before any weight), `PATCH|DELETE /entries/{id}`, `DELETE` (everything).
 - Documents: `POST /api/documents` (multipart `file`, optional `session_id`; ≤ `MAX_UPLOAD_MB`, ≤ `MAX_PDF_PAGES`, magic-byte and pypdf checks; 202 + background extraction tracked with turns), `GET /api/documents[/{id}]` (status, error, extraction), `DELETE /api/documents/{id}`. Chat `attachments` must be the caller's and `ready` (404 / 409).
 
 ## Tools
 
 - **`save_patient_info`** (inquiry, report): `{field, value, evidence}`, with `field` an enum of record sections. It adds an entry to the health record (age range, sex and pregnancy status are replaced instead). It has no user id argument, and `extra="forbid"` rejects one. Its precheck skips the prompt when the same text is already in that section. Saved entries carry `source: "patient_confirmed"`.
 - **`get_health_record`** (all specialists): `{sections: [...]}` (empty = all) → the caller's record as compact text, one line per section, `<`/`>` neutralized. Read-only; the namespace comes from `RunContext`.
+- **`get_nutrition_log`** (nutrition): `{days}` (1–30) → plan, weights, meals, exercise, baseline burn, suggested intake, and each day's balance, all computed by `nutrition/` (the model never does arithmetic). Estimates are separate structured side calls (`food_estimate`, `exercise_estimate`, `MODEL_ESTIMATE` = Flash-Lite); exercise returns MET + minutes and the code applies `(MET − 1) × 3.5 × kg / 200 × min`.
 - **`search_medlineplus`** (knowledge): `GET https://wsearch.nlm.nih.gov/ws/query?db=healthTopics&term=…&retmax=3`. It parses the XML (highlight HTML stripped) and passes through only `https://medlineplus.gov/` URLs. NLM allows ≤ 85 requests/min per IP with daily updates, so we cache for 6 h and cap at 80/min per process (lower it, or share a cache, with several workers behind one IP). Failures return `{"error": ...}` telling the model to answer without sources. The prompt requires citing only returned URLs, and the Librarian's first call in a turn is forced (`AgentConfig.must_start_with` → Gemini mode `ANY`) to call `search_medlineplus` or `handoff`, because a fallback model was seen answering without searching.
 - **`get_report`** (report): `{document_id}` → the stored extraction (or, with an empty id, a list of the patient's reports). Reads only the caller's `reports` namespace.
 - **`ask_report`** (report): `{document_id, question}` → a stateless side call with the PDF attached (`prompts/report_qa.md`), returning a short answer with page citations. Ownership is checked through the documents repo. Only the answer text enters history.
@@ -157,16 +157,17 @@ Check the current docs (ai.google.dev redirects to aistudio.google.com/docs) or 
 ## UI conventions (Streamlit)
 
 - Theme tokens live in `.streamlit/config.toml`: white `#FFFFFF`, mist `#F2F7F4`, pine `#0B5D45` (primary), fern `#E3F1E9` (patient bubbles), sage lines `#D3E3DA`, ink `#13221C`; Source Serif 4 for headings, IBM Plex Sans for body. Layout CSS is in `frontend/style.css`. Red (`#B42318`) is reserved for emergency guidance.
-- Signature element: the pine "Your AI care team" header, which lights the role handling the conversation (compact inside a conversation). Each role has one line icon (compass = Care Navigator, book = Health Librarian, report = Results Guide, speech bubble = Front Desk) used on its welcome card and as the reply avatar ("AI <role>"). Roles live in `ROLES` in `frontend/app.py`, matching each prompt's first line. The welcome view is "meet the team" cards with one-tap examples.
+- Signature element: the pine "Your AI care team" header, which lights the role handling the conversation (compact inside a conversation). Each role has one line icon (compass = Care Navigator, book = Health Librarian, report = Results Guide, leaf = Nutrition Coach, speech bubble = Front Desk) used on its welcome card and as the reply avatar ("AI <role>"). Roles live in `ROLES` in `frontend/app.py`, matching each prompt's first line. The welcome view is four "meet the team" cards plus a Front Desk strip; each one-tap example goes straight to its role.
 - Messages render in keyed containers (`st-key-msg-u-*` patient, `-a-*` assistant, `-e-*` emergency), not `st.chat_message`, so styling doesn't depend on Streamlit internals. No emoji in UI chrome; icons are Material (`:material/...:`).
 - Health record page (`?view=record`): "About you" (one-value sections) plus six section cards (allergies first, with an amber top edge, never red), inline edit, remove, and add. The sidebar links to it with a count, and the welcome view nudges while it's empty. Forms don't get `st-key-*` classes, so the add forms sit in keyed containers (`addbox-*`).
+- Weight page (`?view=weight`, `frontend/weight_page.py`): setup form, day picker, stat tiles (weight, eaten with a meter, burnt, balance), food/weight/exercise cards, "Plan tomorrow" (new conversation with `agent="nutrition"`), two charts (weight line + goal; daily balance bars, green `#1B8A5F` deficit / amber `#D9892B` surplus, validated with the dataviz palette script) and a table view. Streamlit doesn't reload imported page modules: restart it after editing them.
 - Reports are attached with the **+** in the chat input (`accept_file`, PDF only); the UI uploads, polls until ready ("Reading your report…"), then sends the turn with `attachments`. Sidebar shows "Reports" with Remove.
 - `toolbarMode = "minimal"` hides Deploy and the developer menu. The dev user switcher lives in the sidebar "Developer" expander. `?c=<session id>` deep-links to a conversation.
 
 ## Data & memory
 
 - **Short-term:** checkpoints keyed by `thread_id` (= `sessions.id`).
-- **Long-term namespaces:** `("patients", user_id, "profile")` is the **health record**, one item per entry: key = section for one-value sections, else `<section>-<10 hex>` → `{section, text, source: "patient_entered"|"patient_confirmed", evidence?, session_id?, created_at, updated_at}` (≤ 100 entries; pre-record `{value}` items are read as entries); `("patients", user_id, "reports")` key=document id → `{document_id, filename, pages, uploaded_at, extraction: MedicalReport}` (no patient identifiers); `("patients", user_id, "episodes")` key=thread id → session summary.
+- **Long-term namespaces:** `("patients", user_id, "profile")` is the **health record**, one item per entry: key = section for one-value sections, else `<section>-<10 hex>` → `{section, text, source: "patient_entered"|"patient_confirmed", evidence?, session_id?, created_at, updated_at}` (≤ 100 entries; pre-record `{value}` items are read as entries); `("patients", user_id, "reports")` key=document id → `{document_id, filename, pages, uploaded_at, extraction: MedicalReport}` (no patient identifiers); `("patients", user_id, "episodes")` key=thread id → session summary; `("patients", user_id, "weight_plan")` key `plan`; `("patients", user_id, "weight_log")` one item per weight (`w-<day>`), meal (`f-<day>-<hex>`), or workout (`x-<day>-<hex>`), `day` an 8-digit number so range filters sort the same in memory (numeric) and Postgres (text).
 - **App tables:** `sessions(id, user_id, title, status, last_agent, running_until, ...)`; `documents(id, user_id, session_id, filename, sha256, pages, content bytea, file_uri, file_name, file_expires_at, status, error, processed_at, ...)`.
 - Deleting a session removes its documents' Files API uploads and stored extractions, its checkpoints, `documents` rows (cascade), and (Phase 5) its `episodes` entry. Deleting a user removes everything under `("patients", user_id, ...)`.
 
@@ -178,7 +179,7 @@ cp .env.example .env                            # then set GEMINI_API_KEY
 docker compose up -d db                         # Postgres 17 + pgvector
 uv run python -m inquiry.db.migrate             # app tables + saver/store .setup()  (idempotent)
 uv run uvicorn inquiry.api.main:app --reload    # API on :8000
-uv run streamlit run frontend/app.py            # UI on :8501 (run from repo root so .streamlit/ is found)
+uv run streamlit run frontend/app.py            # UI on :8501 (run from repo root; restart after editing imported modules)
 uv run langgraph dev                            # LangGraph Studio (uses langgraph.json)
 uv run pytest                                   # unit + graph + contract tests, no network
 uv run pytest -m integration                    # needs docker db + migrate
@@ -190,16 +191,16 @@ uv run ruff check . && uv run ruff format . && uv run pyright
 
 On this Mac uv was installed with `pip install --user uv`; if it's not on PATH, it lives at `~/Library/Python/3.12/bin/uv`.
 
-Env vars (see `.env.example`): `GEMINI_API_KEY`, `DATABASE_URL`, `DB_POOL_MIN_SIZE`, `DB_POOL_MAX_SIZE`, `MODEL_DEFAULT`, `MODEL_<AGENT>`, `MODEL_FALLBACK`, `THINKING_<AGENT>`, `LLM_MAX_OUTPUT_TOKENS`, `LLM_TIMEOUT_S`, `LLM_FIRST_CHUNK_TIMEOUT_S`, `LLM_RETRY_ATTEMPTS`, `LOCALE`, `EMERGENCY_NUMBER`, `CRISIS_HOTLINE`, `TOOL_DECLARATIONS`, `MAX_UPLOAD_MB`, `MAX_PDF_PAGES`, `MODEL_EXTRACTION`/`THINKING_EXTRACTION`, `DEV_DEFAULT_USER` (API and frontend), `API_URL` and `EMERGENCY_NUMBER` (frontend).
+Env vars (see `.env.example`): `GEMINI_API_KEY`, `DATABASE_URL`, `DB_POOL_MIN_SIZE`, `DB_POOL_MAX_SIZE`, `MODEL_DEFAULT`, `MODEL_<AGENT>`, `MODEL_FALLBACK`, `THINKING_<AGENT>`, `LLM_MAX_OUTPUT_TOKENS`, `LLM_TIMEOUT_S`, `LLM_FIRST_CHUNK_TIMEOUT_S`, `LLM_RETRY_ATTEMPTS`, `LOCALE`, `EMERGENCY_NUMBER`, `CRISIS_HOTLINE`, `TOOL_DECLARATIONS`, `MAX_UPLOAD_MB`, `MAX_PDF_PAGES`, `MODEL_EXTRACTION`/`THINKING_EXTRACTION`, `MODEL_ESTIMATE`/`THINKING_ESTIMATE`, `DEV_DEFAULT_USER` (API and frontend), `API_URL` and `EMERGENCY_NUMBER` (frontend).
 
 ## Testing
 
 - **Unit + graph:** `FakeLLM` in `tests/conftest.py` (scripted routes and turns), with graphs compiled on `InMemorySaver` + `InMemoryStore`. No network.
 - **History contract (`tests/test_gemini_client.py`):** the real graph and real google-genai SDK over an `httpx.MockTransport`. It asserts that turn 2's request carries turn 1's `contents` byte-identically (signatures included), with identical `systemInstruction` and `tools`. Gemini has no server-side "prefix mismatch → error" switch, so this test plus `tests/live/` are the guard.
-- **Feature tests:** `test_memory_tools.py` (consent approve/decline/unchanged, append vs replace, multiple prompts per turn, forged user id, memory across sessions, tool permissions, declaration modes), `test_health_record.py` (entries, legacy items, size cap, rendering, every specialist reads it, caller-only, mid-conversation change notes), `test_medlineplus.py` (parsing, URL allow-list, cache, rate limit, errors), `test_documents.py` (upload validation, extraction pipeline, re-upload on expiry, report tools and ownership, attachment routing, SDK upload protocol and `generate_text` over a mocked transport).
-- **Integration (`-m integration`):** real Postgres. Covers the API end to end, persistence across an app restart, ownership checks, the run lease, full delete, 20 concurrent turns on a 3-connection pool, consent → resume → record → next session → forget, the record page API, and upload → extraction → attach → Results Guide → session delete cleanup.
+- **Feature tests:** `test_memory_tools.py` (consent approve/decline/unchanged, append vs replace, multiple prompts per turn, forged user id, memory across sessions, tool permissions, declaration modes), `test_health_record.py` (entries, legacy items, size cap, rendering, every specialist reads it, caller-only, mid-conversation change notes), `test_weight.py` (hand-checked energy math, floors and caps, refused plans, carried-forward weight, range queries, requested-agent routing, red flags beat it, caller-only log), `test_medlineplus.py` (parsing, URL allow-list, cache, rate limit, errors), `test_documents.py` (upload validation, extraction pipeline, re-upload on expiry, report tools and ownership, attachment routing, SDK upload protocol and `generate_text` over a mocked transport).
+- **Integration (`-m integration`):** real Postgres. Covers the API end to end, persistence across an app restart, ownership checks, the run lease, full delete, 20 concurrent turns on a 3-connection pool, consent → resume → record → next session → forget, the record page API, the weight plan API (estimates, typed calories, not-food, model down, MET at the logged weight), and upload → extraction → attach → Results Guide → session delete cleanup.
 - **Live (`-m live`):** checks that the real API accepts our stored history, including replay under a different system prompt (the handoff case), and whether history may contain function calls the current request doesn't declare (if it passes, `TOOL_DECLARATIONS=per_agent` is safe), and a real Files API upload + extraction.
-- **Evals:** `evals/red_flags.jsonl` (recall 100%, in CI), `evals/routing.jsonl` + `run_routing.py` (target ≥ 95%), `evals/extraction.jsonl` + `run_extraction.py` (synthetic CBC, lipid panel, non-medical invoice). **Synthetic data only. Never commit real patient data.**
+- **Evals:** `evals/red_flags.jsonl` (recall 100%, in CI), `evals/routing.jsonl` + `run_routing.py` (target ≥ 95%; `--tail N` runs the newest cases), `evals/extraction.jsonl` + `run_extraction.py` (synthetic CBC, lipid panel, non-medical invoice). **Synthetic data only. Never commit real patient data.**
 
 ## Roadmap & status
 
@@ -208,7 +209,7 @@ Env vars (see `.env.example`): `GEMINI_API_KEY`, `DATABASE_URL`, `DB_POOL_MIN_SI
 - [x] **Phase 2: Hub-and-spoke.** Supervisor (rules + structured-output router), 4 specialists, emergency node, handoff + hop limit, routing eval set
 - [x] **Phase 3: Tools + long-term memory.** Consent-gated `save_patient_info` (`interrupt()` + `/resume`), profile API, MedlinePlus search tool, shared tool declarations, white-and-green UI with consent card and "What I remember" panel (now the Health record page)
 - [x] **Phase 4: Documents.** Upload endpoint + validation, Files API with re-upload, structured extraction, `get_report`/`ask_report`, attachments in chat (UI "+"), Reports sidebar, extraction evals, AI care-team role names
-- [ ] **Phase 5: Records and sessions.** Done: patient health record (page, API, `get_health_record`, change notes). Next: regenerate/fork endpoint, LLM titles (titles are truncated first messages for now), episode summaries, semantic search over the record and summaries (pgvector + `gemini-embedding-001`, free tier)
+- [ ] **Phase 5: Records and sessions.** Done: patient health record (page, API, `get_health_record`, change notes); weight plan with the AI Nutrition Coach (log, energy math, estimates, charts, "Plan tomorrow"). Next: regenerate/fork endpoint, LLM titles (titles are truncated first messages for now), episode summaries, semantic search over the record and summaries (pgvector + `gemini-embedding-001`, free tier)
 - [ ] **Phase 6: Hardening.** Auth, rate limits, PHI-safe logging, tracing, load test, Dockerfile, live evals in CI
 
 **Live verification (2026-11-22, record 2026-11-23):** router structured output, Files API upload + extraction, cross-agent history replay with thought signatures, and undeclared tools in history all passed against the real API (so `TOOL_DECLARATIONS=per_agent` is safe; `shared` stays the default since it costs nothing). On 2026-11-23 Flash-Lite used the first-turn record (an ibuprofen allergy) and, after a mid-conversation edit, called `get_health_record` unprompted and flagged warfarin + aspirin. Still unverified: two consecutive user Contents after a crashed turn (Open decision 2). Run `uv run python evals/run_routing.py` and `evals/run_extraction.py` to score quality.
@@ -235,13 +236,13 @@ Env vars (see `.env.example`): `GEMINI_API_KEY`, `DATABASE_URL`, `DB_POOL_MIN_SI
 - **2026-11-21:** **Consent flow:** a per-agent `{agent}_confirm` node only collects yes/no via `interrupt()` (plus a read-only "already on file" precheck), and the save happens in `run_tools` with the recorded decision. That keeps the interrupt node trivially idempotent (invariant 11) and all responses in one Content (invariant 12). While a prompt is pending, chat returns 409 and the UI disables input. Cost: one extra node per agent with gated tools.
 - **2026-11-21:** **`TOOL_DECLARATIONS=shared` by default.** Every specialist declares all specialist tools, and execution stays per-agent. Unverified Gemini behavior (undeclared function calls in history) could otherwise 400 every multi-agent session once tools are used. Cost: larger tool lists in each request, and an occasional rejected out-of-role call. Switch to `per_agent` if the live test passes.
 - **2026-11-21:** **MedlinePlus client limits:** 6 h in-process cache (NLM updates daily) and an 80/min per-process cap (NLM allows 85/min per IP). Only `medlineplus.gov` URLs pass through, and results are function-response data, never prompt text.
-- **2026-11-21:** **UI identity: white and pine green, clinical.** Source Serif 4 (medical-journal register, headings only) + IBM Plex Sans. The signature is a "care desk" header that makes routing visible. Styling hangs off keyed containers and theme tokens, not Streamlit internals. Titles are the first message truncated to 40 characters (was 20). Reason: owner asked for white and green, as professional as possible.
+- **2026-11-21:** **UI identity: white and pine green, clinical.** Source Serif 4 (medical-journal register, headings only) + IBM Plex Sans. The signature is a "care desk" header that makes routing visible. Styling hangs off keyed containers and theme tokens, not Streamlit internals. Titles are the first message truncated to 40 characters (was 20). Reason: owner asked for white and green, as professional as possible. A 2026-11-22 refresh added role icons and avatars, "meet the team" cards, a compact header in conversations, and card-style sidebar items.
 - **2026-11-21:** **Patient-facing roles are an "AI care team"** (Care Navigator, Health Librarian, Results Guide, Front Desk), not "AI doctor". California AB 489 (in force 2026-01-01) bars AI systems from using titles that imply a healthcare license, and "doctor" would contradict the no-diagnosis scope. Every label carries "AI". Internal agent ids are unchanged.
 - **2026-11-21:** **Documents:** PDFs ≤ 10 MB / 30 pages, checked by magic bytes and pypdf (encrypted/corrupt rejected); filenames sanitized because they reach the model as data. Bytes stay in Postgres; Files API uploads are named by document id. Extraction is a separate structured-output call (thinking `high`) that drops patient identifiers and rejects non-medical files; Q&A on the PDF is a separate `ask_report` side call. Deleting a session deletes its documents and their extractions. Cost: one extra model call per question needing the original PDF.
 - **2026-11-22:** **Free-tier resilience** after testing with a real key: `gemini-3.8-flash` was returning 503 "high demand" and holding requests open for minutes. Added fallback on 503/timeouts (not just 429), first-chunk and overall deadlines, a 10-minute circuit breaker, `httpx2` exception handling (the SDK's real transport; its timeouts were crashing turns), and a last-resort canned reply. Cost: during an outage the first turn waits up to ~30 s before the fallback answers; later turns go straight to the fallback.
 - **2026-11-22:** **Fallback chain instead of a single fallback.** A patient's third message failed. `gemini-3.8-flash` was cooling down after a 503, so Flash-Lite got the only try, and one 503 from it ended the turn. The router (Flash-Lite, with Flash-Lite as its fallback) had no backup at all, so its failure had sent a mid-conversation answer to the Front Desk. Now: a chain of separate quota buckets, cooling models tried last, a retry on malformed output, the router staying with the current specialist when it's down, and the error cause recorded on canned replies. Cost: the worst-case wait grows (capped at 75 s), and the last resort is a lighter model.
 - **2026-11-23:** **Health record, read by every specialist.** Patients asked to record their own details and have the agents fetch them, and one-value-per-field memory overwrote a second allergy. Entries live in the existing profile namespace (old items read as entries, so no migration). Each conversation starts with the full record (allergies stay in context even on Flash-Lite); `get_health_record` returns the current version, and a `<health_record_updated>` note names what the patient changed mid-conversation. No embeddings yet: a record is ≤ 100 short entries, so fetching it whole beats search; semantic search waits for notes and episode summaries. Cost: one store read per turn, an extra model call after an edit, and a larger first turn (capped at 6,000 chars).
-- **2026-11-22:** **UI refresh:** role icons, "meet your AI care team" welcome cards, compact header in conversations, avatar + role on each reply, typing indicator, card-style sidebar items with status pills, raised message box, faint mint glow. Same tokens and signature as before.
+- **2026-11-23:** **Weight plan + AI Nutrition Coach.** Owner's choices: AI-estimated food calories (editable, or typed), baseline + logged exercise, lb by default with a metric switch, feedback on request. All arithmetic is code; the model only turns text into items/MET and writes advice from computed numbers. Safety is enforced in code, not just the prompt: adults only, screening checkbox (pregnancy, eating disorder), goal BMI ≥ 18.5, ≤ 1 kg/week, deficit ≤ 1,000, floor 1,200/1,500 kcal. Not "dietitian" (a licensed title). Log in the store (8-digit `day` keys) rather than app tables, so user deletion and tests stay uniform. Cost: a model call per meal (Flash-Lite), and estimates within roughly 15–25%.
 
 ## Maintaining this file
 

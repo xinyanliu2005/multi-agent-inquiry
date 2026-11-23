@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import AsyncGenerator
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
@@ -28,6 +28,8 @@ router = APIRouter(prefix="/api/sessions", tags=["chat"])
 class ChatIn(BaseModel):
     text: str = Field(min_length=1, max_length=4000)
     attachments: list[uuid.UUID] = Field(default_factory=list, max_length=5)
+    # Ask for a specialist directly (red flags still run first).
+    agent: Literal["inquiry", "knowledge", "report", "nutrition", "general"] | None = None
 
 
 class ResumeIn(BaseModel):
@@ -93,7 +95,9 @@ async def chat(session_id: uuid.UUID, body: ChatIn, deps: Deps, user: User) -> S
         if doc.status != "ready":
             raise HTTPException(409, f"'{doc.filename}' is not ready yet (status: {doc.status})")
         attachments.append({"id": str(doc.id), "filename": doc.filename, "pages": doc.pages or 0})
-    graph_input = {"turn_input": {"text": body.text, "attachments": attachments}}
+    graph_input = {
+        "turn_input": {"text": body.text, "attachments": attachments, "agent": body.agent}
+    }
     return await _run(deps, user, session_id, graph_input, _title_from(body.text))
 
 

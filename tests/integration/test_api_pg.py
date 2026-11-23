@@ -436,3 +436,103 @@ async def test_upload_validation_and_unready_attachments():
         )
         assert r.status_code == 409
         assert (await c.delete(f"/api/documents/{failed['id']}", headers=hdr)).status_code == 204
+
+
+async def test_weight_plan_api_end_to_end():
+    """Setup with safety checks, weight, food (estimated / typed / not food / model down),
+    exercise from MET at the logged weight, the day's balance, a 30-day trend, delete."""
+    from datetime import date, timedelta
+
+    u, llm = user(), FakeLLM()
+    hdr = {"X-User-Id": u}
+    today = date.today()
+    day = today.isoformat()
+    plan = {
+        "height_cm": 165,
+        "birth_year": today.year - 44,
+        "sex": "female",
+        "activity": "light",
+        "goal_kg": 62,
+        "pace_kg_week": 0.5,
+        "units": "imperial",
+        "screening_ok": True,
+    }
+    async with running_app(llm) as c:
+        assert (await c.get("/api/me/weight", headers=hdr)).json()["plan"] is None
+        for bad in ({"screening_ok": False}, {"goal_kg": 45}, {"birth_year": today.year - 15}):
+            r = await c.put("/api/me/weight/plan", json=plan | bad, headers=hdr)
+            assert r.status_code == 422, bad
+        assert (await c.put("/api/me/weight/plan", json=plan, headers=hdr)).status_code == 200
+
+        # Exercise needs a weight first (its calories depend on it).
+        r = await c.post(f"/api/me/weight/days/{day}/exercise", json={"text": "walk"}, headers=hdr)
+        assert r.status_code == 409
+        r = await c.put(f"/api/me/weight/days/{day}/weight", json={"weight_kg": 70}, headers=hdr)
+        assert r.status_code == 204
+        yesterday = (today - timedelta(days=1)).isoformat()
+        await c.put(
+            f"/api/me/weight/days/{yesterday}/weight", json={"weight_kg": 70.4}, headers=hdr
+        )
+
+        llm.estimates.append(
+            {
+                "is_food": True,
+                "items": [
+                    {"name": "Eggs", "portion": "2 large", "kcal": 156},
+                    {"name": "Toast with butter", "portion": "1 slice", "kcal": 140},
+                ],
+                "confidence": "medium",
+                "note": "",
+            }
+        )
+        food = {"meal": "breakfast", "text": "2 eggs and toast with butter"}
+        r = await c.post(f"/api/me/weight/days/{day}/food", json=food, headers=hdr)
+        assert r.status_code == 201 and r.json()["kcal"] == 296
+        assert "<meal>2 eggs and toast with butter</meal>" in str(llm.calls[-1]["contents"])
+        typed = {"meal": "lunch", "text": "Chicken salad", "kcal": 520}
+        r = await c.post(f"/api/me/weight/days/{day}/food", json=typed, headers=hdr)
+        lunch = r.json()
+        assert lunch["source"] == "entered" and len(llm.calls) == 1  # no model call
+        llm.estimates.append({"is_food": False, "items": [], "confidence": "low", "note": ""})
+        r = await c.post(
+            f"/api/me/weight/days/{day}/food", json={"meal": "snack", "text": "my car"}, headers=hdr
+        )
+        assert r.status_code == 422
+        llm.estimates.append(LLMError("unavailable", "503"))
+        r = await c.post(
+            f"/api/me/weight/days/{day}/food", json={"meal": "snack", "text": "apple"}, headers=hdr
+        )
+        assert r.status_code == 503 and "Enter the calories yourself" in r.json()["detail"]
+
+        llm.estimates.append(
+            {
+                "is_exercise": True,
+                "activity": "Brisk walking",
+                "minutes": 30,
+                "met": 4.3,
+                "note": "",
+            }
+        )
+        r = await c.post(
+            f"/api/me/weight/days/{day}/exercise", json={"text": "30 min brisk walk"}, headers=hdr
+        )
+        assert r.json()["kcal"] == 121  # (4.3 - 1) x 3.5 x 70 / 200 x 30
+
+        r = await c.patch(f"/api/me/weight/entries/{lunch['id']}", json={"kcal": 480}, headers=hdr)
+        assert r.json()["kcal"] == 480
+
+        body = (await c.get("/api/me/weight", headers=hdr)).json()
+        d = body["day"]
+        assert d["eaten"] == 296 + 480 and d["exercised"] == 121
+        assert d["maintenance"] == 1857 and d["burnt"] == 1857 + 121
+        assert d["balance"] == 776 - 1978 and d["target"] == 1307
+        assert len(body["trend"]) == 30 and body["trend"][-2]["weight_kg"] == 70.4
+        assert body["change_7d_kg"] is None  # nothing logged a week ago
+        assert body["min_goal_kg"] == 50.4
+
+        other = {"X-User-Id": user()}
+        r = await c.delete(f"/api/me/weight/entries/{lunch['id']}", headers=other)
+        assert r.status_code == 404
+        assert (await c.delete("/api/me/weight", headers=hdr)).status_code == 204
+        body = (await c.get("/api/me/weight", headers=hdr)).json()
+        assert body["plan"] is None and body["day"]["food"] == [] and body["latest_weight"] is None

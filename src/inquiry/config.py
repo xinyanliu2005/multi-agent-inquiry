@@ -11,7 +11,16 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 # Gemini thinking levels. `minimal` is NOT accepted by gemini-3.8-flash (400), so the
 # defaults below only use low/medium/high, which every current Flash model accepts.
 ThinkingLevel = Literal["minimal", "low", "medium", "high"]
-LLMRole = Literal["supervisor", "inquiry", "knowledge", "report", "general", "extraction"]
+LLMRole = Literal[
+    "supervisor",
+    "inquiry",
+    "knowledge",
+    "report",
+    "nutrition",
+    "general",
+    "extraction",
+    "estimate",
+]
 
 
 class Settings(BaseSettings):
@@ -26,8 +35,11 @@ class Settings(BaseSettings):
     model_inquiry: str | None = None
     model_knowledge: str | None = None
     model_report: str | None = None
+    model_nutrition: str | None = None
     model_general: str | None = None
     model_extraction: str | None = None  # report PDF → structured data
+    # Meal / exercise → structured estimate: short, frequent calls, so the light model.
+    model_estimate: str | None = "gemini-3.5-flash-lite"
     # Fallback chain, comma-separated, tried in order after the agent's own model on 429,
     # 5xx, timeouts, or an empty/malformed answer, as long as nothing has been streamed
     # to the patient yet. Each free-tier model has its own quota and its own outages, so
@@ -39,8 +51,10 @@ class Settings(BaseSettings):
     thinking_inquiry: ThinkingLevel = "medium"
     thinking_knowledge: ThinkingLevel = "medium"
     thinking_report: ThinkingLevel = "medium"
+    thinking_nutrition: ThinkingLevel = "medium"
     thinking_general: ThinkingLevel = "low"
     thinking_extraction: ThinkingLevel = "high"
+    thinking_estimate: ThinkingLevel = "low"
 
     # Thinking tokens count toward max_output_tokens on Gemini, so leave headroom.
     llm_max_output_tokens: int = 16384

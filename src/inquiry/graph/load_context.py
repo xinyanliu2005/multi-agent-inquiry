@@ -55,6 +55,7 @@ async def load_context(state: InquiryState, runtime: Runtime[RunContext]) -> dic
     parts.append({"text": turn["text"]})
 
     update["pending_attachments"] = [a["id"] for a in attachments]
+    update["requested_agent"] = turn.get("agent")
     update |= add_message(
         {"role": "user", "parts": parts}, agent=None, kind="user", text=turn["text"]
     )

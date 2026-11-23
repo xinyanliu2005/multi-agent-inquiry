@@ -18,15 +18,22 @@ from inquiry.safety import red_flags
 
 log = logging.getLogger(__name__)
 
-Destination = Literal["emergency", "inquiry", "knowledge", "report", "general"]
-DESTINATIONS: tuple[str, ...] = ("emergency", "inquiry", "knowledge", "report", "general")
-SPECIALISTS: tuple[str, ...] = ("inquiry", "knowledge", "report", "general")
+Destination = Literal["emergency", "inquiry", "knowledge", "report", "nutrition", "general"]
+DESTINATIONS: tuple[str, ...] = (
+    "emergency",
+    "inquiry",
+    "knowledge",
+    "report",
+    "nutrition",
+    "general",
+)
+SPECIALISTS: tuple[str, ...] = ("inquiry", "knowledge", "report", "nutrition", "general")
 
 ROUTER_PROMPT = prompts.load("supervisor", with_safety=False)
 
 
 class RouteDecision(BaseModel):
-    agent: Literal["inquiry", "knowledge", "report", "general"]
+    agent: Literal["inquiry", "knowledge", "report", "nutrition", "general"]
     risk_level: Literal["low", "medium", "high", "emergency"]
     reason: str = Field(description="One short sentence")
 
@@ -66,6 +73,11 @@ def make_supervisor(llm: LLMClient, settings: Settings):
             # 2. Deterministic: a turn carrying new documents goes to the report agent.
             if state.get("pending_attachments"):
                 return go("report", risk_level="unknown", reason="attachment")
+            # 2b. Deterministic: the UI asked for a specific specialist (e.g. the weight
+            # page's "Plan tomorrow" goes to the AI Nutrition Coach).
+            requested = state.get("requested_agent")
+            if requested in SPECIALISTS:
+                return go(cast(Destination, requested), risk_level="unknown", reason="requested")
 
         def router_down(reason: str) -> Command[Destination]:
             """Without a router, a patient mid-conversation (e.g. answering the Care

@@ -217,6 +217,7 @@ async def test_shared_mode_declares_the_same_tools_to_every_agent(graph, fake_ll
             "search_medlineplus",
             "get_report",
             "ask_report",
+            "get_nutrition_log",
         ]
     )
 

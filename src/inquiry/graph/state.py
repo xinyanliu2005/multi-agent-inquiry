@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Annotated, Any, Literal, TypedDict
+from typing import TYPE_CHECKING, Annotated, Any, Literal, NotRequired, TypedDict
 
 if TYPE_CHECKING:
     from langgraph.graph import StateGraph
@@ -31,6 +31,7 @@ class Attachment(TypedDict):
 class TurnInput(TypedDict):
     text: str
     attachments: list[Attachment]  # validated (owned, ready) by the API before the run
+    agent: NotRequired[str | None]  # specialist the UI asked for (validated by the API)
 
 
 class InquiryState(TypedDict, total=False):
@@ -55,6 +56,7 @@ class InquiryState(TypedDict, total=False):
     # load_context can say which sections the patient changed mid-conversation.
     record_seen: dict[str, list[str]]
     pending_attachments: list[str]  # document ids attached to this turn
+    requested_agent: str | None  # this turn's TurnInput.agent, for the supervisor
 
 
 @dataclass(frozen=True)
