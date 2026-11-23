@@ -329,6 +329,8 @@ Ownership check: every session endpoint verifies `sessions.user_id == auth user`
 
 Later conversations see **summaries**, not transcripts: one or two identifier-free sentences plus a topic, written by the light model from the patient/assistant text (`prompts/episode.md`, transcript in tags). The housekeeping task runs after the run lease is released and is tracked in `runs`, so shutdown waits for it. Emergency-only conversations make no model call.
 
+**Privacy stance.** Unlike health record facts, summaries are kept without a consent prompt. In exchange they carry no identifiers, are listed read-only on the Health record page ("From your past conversations"), are deleted with their conversation (vector included), and are never written for emergency-only conversations. Whether patients should be able to switch this off or forget a single summary is an open decision for the owner (CLAUDE.md, open decision 3); a per-summary Forget must also stop the catch-up step from rewriting it.
+
 Two ways back in:
 
 1. **Recency, every time.** A new conversation's first user turn carries the 3 most recent summaries in `<patient_context>`.
