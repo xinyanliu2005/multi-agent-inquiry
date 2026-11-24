@@ -617,7 +617,8 @@ class GeminiClient:
         except errors.ClientError as e:
             if e.code == 429:
                 raise LLMError("quota", detail(e, e.status)) from e
-            log.error("llm.bad_request label=%s code=%s msg=%s", label, e.code, e.message)
+            # The API's message names fields, not content; capped in case that changes.
+            log.error("llm.bad_request label=%s code=%s msg=%.200s", label, e.code, e.message)
             raise LLMError("bad_request", detail(e, f"{e.code} {e.status}")) from e
         except errors.ServerError as e:
             raise LLMError("unavailable", detail(e, f"{e.code} {e.status}")) from e

@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from typing import Any
@@ -35,6 +36,7 @@ async def _drive(
     on_finish: Callable[[str | None], Awaitable[None]],
 ) -> None:
     agent: str | None = None
+    started = time.monotonic()
     try:
         async for mode, chunk in graph.astream(
             graph_input, config, context=context, stream_mode=["custom", "updates"]
@@ -50,6 +52,12 @@ async def _drive(
                         await queue.put(("route", update["route"]))
                     agent = update.get("active_agent") or agent
         await queue.put(("done", {"agent": agent}))
+        log.info(
+            "turn done session=%s agent=%s ms=%d",
+            context.session_id,
+            agent,
+            (time.monotonic() - started) * 1000,
+        )
     except Exception as e:
         log.exception("turn failed session=%s", context.session_id)
         await queue.put(("error", {"message": "internal error", "type": type(e).__name__}))

@@ -18,6 +18,12 @@ uv run uvicorn inquiry.api.main:app --reload     # http://localhost:8000/healthz
 uv run streamlit run frontend/app.py             # http://localhost:8501
 ```
 
+Or run everything in containers (API, UI, Postgres; reads `.env` if present):
+
+```bash
+docker compose --profile app up -d --build       # UI http://localhost:8501, API http://localhost:8000
+```
+
 Open http://localhost:8501, pick an example prompt or type your own. Things to try:
 
 - **AI Care Navigator:** "I've had a headache and a mild fever for two days." It asks follow-up questions and tells you where to get care.

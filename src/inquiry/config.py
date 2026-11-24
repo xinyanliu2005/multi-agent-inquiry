@@ -103,6 +103,13 @@ class Settings(BaseSettings):
     # --- API --------------------------------------------------------------------------
     auth_mode: Literal["dev"] = "dev"  # Phase 6 replaces the dev header with JWT
     dev_default_user: str = "dev-user"
+    # Per-user rate limits (0 disables one). A turn costs several model calls on a shared
+    # free-tier quota; uploads and meal estimates cost one or more each.
+    rate_turns_per_min: int = 10
+    rate_turns_per_day: int = 200
+    rate_uploads_per_day: int = 20
+    rate_estimates_per_min: int = 20
+    rate_estimates_per_day: int = 150
     run_lease_s: int = 180  # max time one chat turn may hold a session's run lease
 
     def model_for(self, role: LLMRole) -> str:

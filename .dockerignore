@@ -1,0 +1,17 @@
+.git
+.github
+.venv
+.env
+.env.*
+!.env.example
+__pycache__
+*.pyc
+.pytest_cache
+.ruff_cache
+.pyright
+.langgraph_api
+data
+*.pdf
+docs
+tests
+evals

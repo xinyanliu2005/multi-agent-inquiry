@@ -20,7 +20,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel, Field, field_validator
 
-from inquiry.api.deps import Deps, User
+from inquiry.api.deps import Deps, User, rate_limited
 from inquiry.llm.client import LLMError
 from inquiry.memory.long_term import clean_text
 from inquiry.nutrition.energy import ACTIVITY_LABELS, Activity, Sex, min_goal_kg, plan_problems
@@ -155,7 +155,7 @@ async def remove_weight(day: date, deps: Deps, user: User) -> Response:
     return Response(status_code=204)
 
 
-@router.post("/days/{day}/food", status_code=201)
+@router.post("/days/{day}/food", status_code=201, dependencies=[rate_limited("estimates")])
 async def add_food(day: date, body: FoodIn, deps: Deps, user: User) -> dict[str, Any]:
     _check_day(day)
     if body.kcal is not None:
@@ -179,7 +179,7 @@ async def add_food(day: date, body: FoodIn, deps: Deps, user: User) -> dict[str,
     )  # fmt: skip
 
 
-@router.post("/days/{day}/exercise", status_code=201)
+@router.post("/days/{day}/exercise", status_code=201, dependencies=[rate_limited("estimates")])
 async def add_exercise(day: date, body: ExerciseIn, deps: Deps, user: User) -> dict[str, Any]:
     _check_day(day)
     if body.kcal is not None:

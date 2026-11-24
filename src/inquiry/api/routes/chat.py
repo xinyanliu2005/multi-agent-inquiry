@@ -19,7 +19,7 @@ from fastapi.responses import StreamingResponse
 from langgraph.types import Command
 from pydantic import BaseModel, Field
 
-from inquiry.api.deps import AppDeps, Deps, User
+from inquiry.api.deps import AppDeps, Deps, User, rate_limited
 from inquiry.api.routes.sessions import owned, thread
 from inquiry.api.streaming import start_turn
 from inquiry.graph.state import RunContext
@@ -97,7 +97,7 @@ async def _run(
     )
 
 
-@router.post("/{session_id}/chat")
+@router.post("/{session_id}/chat", dependencies=[rate_limited("turns")])
 async def chat(session_id: uuid.UUID, body: ChatIn, deps: Deps, user: User) -> StreamingResponse:
     session = await owned(deps, user, session_id)
     if session.status != "active":
@@ -119,7 +119,7 @@ async def chat(session_id: uuid.UUID, body: ChatIn, deps: Deps, user: User) -> S
     return await _run(deps, user, session_id, graph_input, _title_from(body.text))
 
 
-@router.post("/{session_id}/resume")
+@router.post("/{session_id}/resume", dependencies=[rate_limited("turns")])
 async def resume(
     session_id: uuid.UUID, body: ResumeIn, deps: Deps, user: User
 ) -> StreamingResponse:
@@ -142,7 +142,7 @@ async def last_turn_start(graph: Any, session_id: uuid.UUID) -> str | None:
     return None
 
 
-@router.post("/{session_id}/regenerate")
+@router.post("/{session_id}/regenerate", dependencies=[rate_limited("turns")])
 async def regenerate(session_id: uuid.UUID, deps: Deps, user: User) -> StreamingResponse:
     """Answer the latest message again. The run forks from just before routing, so the new
     reply replaces the old one in the conversation (the old branch stays in checkpoint

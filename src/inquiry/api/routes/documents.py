@@ -17,7 +17,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, File, Form, HTTPException, Response, UploadFile
 
-from inquiry.api.deps import AppDeps, Deps, User
+from inquiry.api.deps import AppDeps, Deps, User, rate_limited
 from inquiry.db.documents import Document
 from inquiry.documents.pipeline import delete_document_everywhere, process_document
 from inquiry.documents.validate import UploadError, validate_pdf
@@ -52,7 +52,7 @@ def start_processing(deps: AppDeps, doc_id: uuid.UUID, user: str) -> None:
     task.add_done_callback(deps.runs.discard)
 
 
-@router.post("", status_code=202)
+@router.post("", status_code=202, dependencies=[rate_limited("uploads")])
 async def upload(
     deps: Deps,
     user: User,

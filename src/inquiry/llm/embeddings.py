@@ -1,6 +1,11 @@
 """Gemini embeddings for the store's semantic index (past-conversation summaries).
 
-Documents and queries use different task types, as Gemini recommends for retrieval.
+One task type (RETRIEVAL_DOCUMENT) for both stored summaries and search queries. Gemini
+recommends RETRIEVAL_QUERY for queries, but LangGraph's AsyncPostgresStore embeds search
+queries with `aembed_documents` (langgraph-checkpoint-postgres 3.2.x), so production can't
+use a separate query type; using the document type in `aembed_query` too makes the
+in-memory store (tests) score exactly like production, where MIN_SCORE was calibrated.
+Measured 2026-11-24: with asymmetric types the same pairs scored ~0.15 lower.
 Truncated outputs (768 of 3,072 dims) aren't unit length, so vectors are normalized here;
 the store compares them by cosine similarity.
 """
@@ -40,10 +45,7 @@ class GeminiEmbeddings(Embeddings):
         return self._vectors(resp)
 
     async def aembed_query(self, text: str) -> list[float]:
-        resp = await self._client.aio.models.embed_content(
-            model=self._model, contents=[text], config=self._config("RETRIEVAL_QUERY")
-        )
-        return self._vectors(resp)[0]
+        return (await self.aembed_documents([text]))[0]  # see module docstring
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
         resp = self._client.models.embed_content(
@@ -52,10 +54,7 @@ class GeminiEmbeddings(Embeddings):
         return self._vectors(resp)
 
     def embed_query(self, text: str) -> list[float]:
-        resp = self._client.models.embed_content(
-            model=self._model, contents=[text], config=self._config("RETRIEVAL_QUERY")
-        )
-        return self._vectors(resp)[0]
+        return self.embed_documents([text])[0]  # see module docstring
 
 
 def index_config(settings: Any, embeddings: Embeddings | None) -> dict[str, Any] | None:

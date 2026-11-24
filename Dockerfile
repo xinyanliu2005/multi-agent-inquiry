@@ -1,0 +1,39 @@
+# syntax=docker/dockerfile:1
+# Two images from one file:  --target api  (FastAPI + graph)   --target ui  (Streamlit)
+# Dependencies come from uv.lock (--locked), so images match CI and local dev.
+
+FROM python:3.12-slim-bookworm AS python
+COPY --from=ghcr.io/astral-sh/uv:0.13.9 /uv /usr/local/bin/uv
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
+    UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never \
+    PATH="/app/.venv/bin:$PATH"
+WORKDIR /app
+RUN useradd --create-home --uid 10001 app
+
+# --- API: no Streamlit --------------------------------------------------------------
+FROM python AS api
+COPY pyproject.toml uv.lock README.md ./
+RUN --mount=type=cache,target=/root/.cache/uv uv sync --locked --no-dev --no-install-project
+COPY src ./src
+COPY migrations ./migrations
+RUN --mount=type=cache,target=/root/.cache/uv uv sync --locked --no-dev
+USER app
+EXPOSE 8000
+HEALTHCHECK --interval=10s --timeout=3s --start-period=20s --retries=5 \
+  CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz', timeout=2)"
+# One worker per container: the run lease, rate limits, and store are in Postgres, so
+# scale by adding containers. (The MedlinePlus 80/min cap and the model circuit breaker
+# are per process; see CLAUDE.md.)
+CMD ["uvicorn", "inquiry.api.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers"]
+
+# --- UI: Streamlit; talks to the API over HTTP only ------------------------------------
+FROM python AS ui
+COPY pyproject.toml uv.lock README.md ./
+RUN --mount=type=cache,target=/root/.cache/uv uv sync --locked --only-group frontend --no-install-project
+COPY frontend ./frontend
+COPY .streamlit ./.streamlit
+USER app
+EXPOSE 8501
+HEALTHCHECK --interval=10s --timeout=3s --start-period=20s --retries=5 \
+  CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8501/_stcore/health', timeout=2)"
+CMD ["streamlit", "run", "frontend/app.py", "--server.address", "0.0.0.0", "--server.port", "8501", "--server.headless", "true"]

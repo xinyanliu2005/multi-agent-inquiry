@@ -334,7 +334,7 @@ Later conversations see **summaries**, not transcripts: one or two identifier-fr
 Two ways back in:
 
 1. **Recency, every time.** A new conversation's first user turn carries the 3 most recent summaries in `<patient_context>`.
-2. **Meaning, on demand.** `search_past_conversations {query}` (every specialist) embeds the query (`gemini-embedding-001`, 768 dims, `RETRIEVAL_QUERY`; summaries use `RETRIEVAL_DOCUMENT`; vectors normalized) and asks the store for the nearest summaries. Matches below cosine 0.77 are dropped: calibrated on a synthetic set where related queries scored 0.80–0.85 and unrelated summaries 0.67–0.74, so the agent isn't handed unrelated history. With no close match, no index, or an embedding failure, the tool returns the most recent summaries labeled as such (or shared-word matches without an index).
+2. **Meaning, on demand.** `search_past_conversations {query}` (every specialist) embeds the query (`gemini-embedding-001`, 768 dims, `RETRIEVAL_DOCUMENT` like the summaries, because LangGraph's Postgres store embeds queries with `aembed_documents`; using the same type in `aembed_query` keeps the in-memory store used in tests scoring like production; vectors normalized) and asks the store for the nearest summaries. Matches below cosine 0.77 are dropped: calibrated on a synthetic set where related queries scored 0.80–0.85 and unrelated summaries 0.67–0.74, so the agent isn't handed unrelated history. With no close match, no index, or an embedding failure, the tool returns the most recent summaries labeled as such (or shared-word matches without an index).
 
 The store's index config embeds only the `search_text` field, which only episodes carry, so health record and weight log writes never cost an embedding call. The vector table (`store_vectors`, pgvector, HNSW) is created by `migrate` and, idempotently, at API startup when a key is set. Measured live (2026-11-23): "blood fats test" → the cholesterol summary, "my joint hurts after jogging" → knee pain, "hay fever symptoms" → the cough summary, none sharing words with the query.
 
@@ -512,6 +512,14 @@ async def lifespan(app: FastAPI):
 
 ---
 
+### 10.1 Containers and scaling
+
+One `Dockerfile`, two targets. **`api`**: dependencies from `uv.lock` without Streamlit, runs as an unprivileged user, health check on `/healthz`, one Uvicorn worker. **`ui`**: only the `frontend` dependency group (Streamlit, httpx), so the image can't import server code; health check on `/_stcore/health`. `docker compose --profile app up -d --build` starts db, api (runs `migrate` first, reads `.env` if present), and ui (`API_URL=http://api:8000`); without the profile, `docker compose up -d db` stays database-only for local development. Host ports come from `API_PORT`/`UI_PORT`.
+
+Scale the API by adding containers, not workers: the run lease, rate limits, checkpoints, and store all live in Postgres, so any replica can serve any session. Two things stay per process: the MedlinePlus 80/min cap (NLM's limit is per IP, so lower it or share a cache when several replicas sit behind one IP) and the model circuit breaker (each replica learns about an outage on its own first failure).
+
+**Load test** (`evals/loadtest.py`: the real API, graph, and Postgres in-process, with a scripted model and no quota), 2026-11-24: 100 concurrent patients × 3 turns with 1.5 s of simulated model time per answer: 300/300 turns, p50 2.17 s, p95 2.87 s, about 0.22 s of app overhead per turn, with a 5-connection pool. A 10-connection pool changed nothing: each database call is short, so requests queue only briefly. The practical ceiling is the Gemini quota, not the app.
+
 ## 11. API surface
 
 | Method | Path | Purpose | Status |
@@ -554,6 +562,8 @@ Auth in the MVP is the dev header `X-User-Id`, mapped to `user_id` and replaced 
 - **Prompt injection:** web pages and PDFs are untrusted. They never land in system instructions, patient context is tagged as data, tools with side effects validate inputs and scope by `RunContext.user_id`, and memory writes need user consent.
 - **Gemini free-tier data use:** on the free tier, Google may use prompts and responses to improve its products, and human reviewers may read them. Free-tier keys are therefore for **synthetic data only**. Any deployment that touches real patient data needs a billing-enabled (paid) project, whose data is not used for product improvement, or Vertex AI, plus a HIPAA/PIPL data-processing review.
 - **PHI handling:** encrypt at rest (managed Postgres), keep PHI out of logs (the LLM client logs model, finish reason, and token counts, never content), and leave tracing off or masked by default. PDF bytes and Files API files are deleted with the session.
+- **PHI-safe logging (CLAUDE.md invariant 16):** app log lines carry ids, error kinds, counts, and timings only. `httpx`, `httpcore`, and the Gemini SDK loggers are held at WARNING: `httpx` logs request URLs at INFO, and a MedlinePlus URL contains the search terms derived from the patient's question (found and fixed 2026-11-24). Every line carries the request id (`X-Request-ID`, echoed on responses and inherited by background turns), and each turn logs one `turn done session=… agent=… ms=…` line. `tests/test_logging.py` runs a full turn through the real SDK and fails if patient text appears.
+- **Rate limits:** per user, in Postgres (`rate_limits`, fixed windows, one atomic upsert per request): turns 10/min and 200/day, uploads 20/day, meal/exercise entries 20/min and 150/day; 429 with `Retry-After`. They protect the shared model quota from accidents; until real auth, a client could rotate dev user ids.
 - **Authorization:** every session and document endpoint checks ownership, and the health record is always the caller's own (namespace from the authenticated user, never from a path or model argument).
 
 ---
@@ -566,8 +576,11 @@ Auth in the MVP is the dev header `X-User-Id`, mapped to `user_id` and replaced 
 | Graph | Routing, emergency (zero LLM calls), handoff, hop limit, router fallback, tool budget, blocked/failed turns, memory injection, multi-turn persistence, stream events, consent approve/decline/unchanged, multiple prompts per turn, tool permissions, shared vs per-agent declarations, health record (append vs replace, every specialist reads it, caller-only, mid-conversation change notes), weight plan (hand-checked energy math, caps and floors, refused plans, carried-forward weight, requested-agent routing that red flags still beat, caller-only log), regenerate (incl. after a handoff), summary schedule, recall by meaning / words / recency, only summaries embedded, attachment routing, `get_report`/`ask_report` ownership, PDF never in history | Compile with `InMemorySaver` + `InMemoryStore` |
 | Contract | Each agent's request carries the previous request's contents byte-identically, with signatures, identical system instruction and tools; Files API resumable upload and `generate_text` wire format | Real graph + real google-genai SDK + `httpx.MockTransport` |
 | Integration | API end to end, resume after a process restart, ownership, run lease, delete, 20 concurrent turns on a 3-connection pool, consent → resume → health record → next session → forget, the record page API, the weight plan API (estimates, typed calories, not-food, model down, MET at the logged weight, 30-day trend, delete), regenerate + AI titles (a rename wins) + summaries + delete, summary catch-up after a failure, upload → extraction → attach → Results Guide → session-delete cleanup, upload validation | docker Postgres, `-m integration` |
-| Live | Real API accepts stored history (incl. replay under a different system prompt and undeclared tools in history); real Files API upload + extraction | `-m live`, needs a key |
+| Live | Real API accepts stored history (incl. replay under a different system prompt and undeclared tools in history); real Files API upload + extraction; real embeddings still clear (and unrelated queries miss) the 0.77 recall cutoff | `-m live`, needs a key |
 | Evals | Emergency recall (100%, 93 cases zh/en incl. negation and educational negatives), routing accuracy (≥ 95% target, 36 cases), extraction field accuracy (synthetic CBC, lipid panel, invoice; `run_extraction.py`), answer groundedness (later) | `evals/` (synthetic only) |
+| Logging | A full turn through the real SDK and a MedlinePlus-style URL leave no patient text in the logs; every line carries the request id | `tests/test_logging.py` |
+| Load | 100 concurrent patients through the real API, graph, and Postgres with a scripted model (§10.1) | `evals/loadtest.py` (no key) |
+| CI | `ci.yml`: lint, types, unit, integration, Docker build of both targets. `live.yml`: weekly and on demand, live tests + routing and extraction evals (skipped without the `GEMINI_API_KEY` secret) | GitHub Actions |
 
 ---
 
@@ -601,4 +614,4 @@ Phases and checkboxes are tracked in [CLAUDE.md](../CLAUDE.md#roadmap--status). 
 3. **Tools + memory** ✓: the assistant asks permission to remember an allergy, and a new session knows it; knowledge answers cite MedlinePlus
 4. **Documents** ✓: upload a synthetic lab report and get abnormal values explained with page references
 5. **Records and sessions** ✓: a health record every agent can read; a weight plan with the AI Nutrition Coach; regenerate ("Try again"); AI titles; conversation summaries recalled by recency and by meaning
-6. **Hardening**: auth, rate limits, load test results for the pool, Docker image, evals in CI
+6. **Hardening** (under way): rate limits ✓, PHI-safe logging + request ids ✓, Docker image and compose ✓, load test ✓, live evals in CI ✓; next: auth and hosting (open decision 1), tracing beyond request ids, memory controls (open decision 3)

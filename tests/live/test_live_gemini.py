@@ -157,3 +157,31 @@ async def test_files_api_upload_and_report_extraction(llm: GeminiClient):
     assert report.is_medical_report
     assert any("white" in n and f == "high" for n, f in flags.items()), flags
     assert any("hemoglobin" in n and f == "low" for n, f in flags.items()), flags
+
+
+async def test_recall_by_meaning_still_matches_the_calibrated_cutoff():
+    """Guards MIN_SCORE (memory/episodes.py): related queries must clear it and rank the
+    right summary first, unrelated ones must not. ~7 embedding calls, synthetic text."""
+    from langgraph.store.memory import InMemoryStore
+
+    from inquiry.llm.embeddings import GeminiEmbeddings, index_config
+    from inquiry.memory.episodes import MIN_SCORE, EpisodeOut, save_episode
+    from inquiry.memory.long_term import episodes_ns
+
+    assert S.gemini_api_key is not None
+    emb = GeminiEmbeddings(
+        api_key=S.gemini_api_key.get_secret_value(), model=S.embedding_model, dims=S.embedding_dims
+    )
+    store = InMemoryStore(index=index_config(S, emb))  # type: ignore[arg-type]
+    for key, topic, summary in [
+        ("a", "Cholesterol result", "LDL cholesterol of 4.2 mmol/L reviewed; slightly high."),
+        ("b", "Knee pain", "Right knee pain after running for a week, no swelling."),
+        ("c", "Cough and sneezing", "Two-week cough with sneezing and watery eyes."),
+    ]:
+        ep = EpisodeOut(summary=summary, topic=topic)
+        await save_episode(store, "u", key, ep, title=topic, agent="inquiry", message_count=4)
+    for query, expected in [("blood fats test", "a"), ("my joint hurts after jogging", "b")]:
+        top = (await store.asearch(episodes_ns("u"), query=query, limit=1))[0]
+        assert top.key == expected and (top.score or 0) >= MIN_SCORE, (query, top.key, top.score)
+    top = (await store.asearch(episodes_ns("u"), query="what time do you open", limit=1))[0]
+    assert (top.score or 0) < MIN_SCORE, top.score

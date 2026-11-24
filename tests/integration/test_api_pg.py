@@ -643,3 +643,37 @@ async def test_a_missed_summary_is_caught_up_after_the_next_turn():
         await wait_quiet(c)
         episodes = (await c.get("/api/me/episodes", headers=hdr)).json()
         assert [(e["session_id"], e["topic"]) for e in episodes] == [(a, "Knee pain")]
+
+
+async def test_rate_limits_answer_429_with_retry_after():
+    from datetime import date
+
+    u, llm = user(), FakeLLM()
+    hdr = {"X-User-Id": u}
+    async with running_app(llm, rate_turns_per_min=2, rate_estimates_per_day=1) as c:
+        sid = (await c.post("/api/sessions", json={}, headers=hdr)).json()["id"]
+        for text in ("one", "two"):
+            llm.route("general").reply("general", text_turn("ok"))
+            await chat(c, sid, text, u)
+            await wait_idle(c)
+        r = await c.post(f"/api/sessions/{sid}/chat", json={"text": "three"}, headers=hdr)
+        assert r.status_code == 429 and 1 <= int(r.headers["Retry-After"]) <= 61
+        assert "try again in" in r.json()["detail"]
+        r = await c.post(f"/api/sessions/{sid}/regenerate", headers=hdr)
+        assert r.status_code == 429  # regenerate counts as a turn too
+        other = {"X-User-Id": user()}  # limits are per user
+        sid2 = (await c.post("/api/sessions", json={}, headers=other)).json()["id"]
+        llm.route("general").reply("general", text_turn("ok"))
+        assert (
+            await c.post(f"/api/sessions/{sid2}/chat", json={"text": "hi"}, headers=other)
+        ).status_code == 200
+        await wait_idle(c)
+
+        day = date.today().isoformat()
+        food = {"meal": "lunch", "text": "salad", "kcal": 300}
+        assert (
+            await c.post(f"/api/me/weight/days/{day}/food", json=food, headers=hdr)
+        ).status_code == 201
+        r = await c.post(f"/api/me/weight/days/{day}/food", json=food, headers=hdr)
+        assert r.status_code == 429 and int(r.headers["Retry-After"]) > 120  # daily window
+        await c.delete("/api/me/weight", headers=hdr)

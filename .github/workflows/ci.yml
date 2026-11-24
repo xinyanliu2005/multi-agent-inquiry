@@ -33,3 +33,12 @@ jobs:
       - run: uv run python -m inquiry.db.migrate
       - name: integration tests (Postgres)
         run: uv run pytest -m integration
+
+  docker:
+    # Builds both images: catches packaging gaps (a dependency that only arrives
+    # indirectly in dev) that the test job can't see.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build --target api -t inquiry-api .
+      - run: docker build --target ui -t inquiry-ui .

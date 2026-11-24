@@ -21,10 +21,12 @@ from inquiry.api.routes import chat, documents, health, record, sessions, weight
 from inquiry.config import Settings, get_settings
 from inquiry.db.documents import PgDocumentRepo
 from inquiry.db.pool import create_pool
+from inquiry.db.ratelimit import PgRateLimiter
 from inquiry.db.sessions import PgSessionRepo
 from inquiry.graph.builder import build_graph
 from inquiry.llm.client import GeminiClient, LLMClient
 from inquiry.llm.embeddings import GeminiEmbeddings, index_config
+from inquiry.observability import RequestIdMiddleware, configure_logging
 from inquiry.tools import medlineplus
 
 log = logging.getLogger(__name__)
@@ -66,6 +68,7 @@ def create_app(settings: Settings | None = None, llm: LLMClient | None = None) -
             pool=pool,
             llm=client,
             runs=runs,
+            limiter=PgRateLimiter(pool),
         )
         if not getattr(client, "configured", True):
             log.warning("GEMINI_API_KEY is not set: chat turns will return a config error")
@@ -81,6 +84,7 @@ def create_app(settings: Settings | None = None, llm: LLMClient | None = None) -
             await pool.close()
 
     app = FastAPI(title="Multi-Agent Medical Inquiry Assistant", version="0.1.0", lifespan=lifespan)
+    app.add_middleware(RequestIdMiddleware)
     app.include_router(health.router)
     app.include_router(sessions.router)
     app.include_router(chat.router)
@@ -90,5 +94,5 @@ def create_app(settings: Settings | None = None, llm: LLMClient | None = None) -
     return app
 
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+configure_logging()
 app = create_app()
