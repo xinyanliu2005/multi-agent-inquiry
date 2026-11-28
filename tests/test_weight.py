@@ -173,21 +173,41 @@ async def run(graph: Any, text: str, agent: str | None = None, user: str = "u1")
 
 
 async def test_the_ui_can_ask_for_the_coach_directly(graph, fake_llm: FakeLLM, store):
+    """Routed to the Coach, the turn carries the 7-day log (prefetched by compose), so the
+    first call can answer: no router call and no forced get_nutrition_log round trip."""
     await save_plan(store, "u1", PLAN)
     await set_weight(store, "u1", date.today(), 70.0)
-    fake_llm.reply(
-        "nutrition",
-        call_turn("get_nutrition_log", {}),
-        text_turn("Tomorrow: oatmeal with berries (350 kcal)..."),
-    )
+    fake_llm.reply("nutrition", text_turn("Tomorrow: oatmeal with berries (350 kcal)..."))
     state = await run(graph, "Review my day and plan tomorrow", agent="nutrition")
     assert state["route"]["reason"] == "requested"
     assert fake_llm.calls_for("supervisor") == []  # no router call needed
+    (only,) = fake_llm.calls_for("nutrition")  # one model call for the whole turn
+    assert only["tool_mode"] == "AUTO" and only["allowed_tools"] == []
+    user_turn = state["messages"][0]
+    log_part, text_part = user_turn["parts"][-2:]
+    assert log_part["text"].startswith("<nutrition_log>")
+    assert "Baseline burn" in log_part["text"] and "154.3 lb" in log_part["text"]
+    assert text_part == {"text": "Review my day and plan tomorrow"}
+    assert state["prefetched"] == "nutrition" and state["pending_turn"] is None
+
+
+async def test_a_coach_reached_by_handoff_still_looks_up_the_log(graph, fake_llm: FakeLLM, store):
+    """No prefetch on a handoff (the turn was composed for another agent), so the forced
+    first lookup stays, and the named target skips the router."""
+    await save_plan(store, "u1", PLAN)
+    fake_llm.route("general")
+    fake_llm.reply("general", call_turn("handoff", {"reason": "meal plan", "to": "nutrition"}))
+    fake_llm.reply(
+        "nutrition", call_turn("get_nutrition_log", {}), text_turn("Here's tomorrow's plan.")
+    )
+    state = await run(graph, "what should I eat tomorrow")
+    assert len(fake_llm.calls_for("supervisor")) == 1  # hop 0 only: the handoff named its target
+    assert state["route"] == {"agent": "nutrition", "risk_level": "medium", "reason": "handoff"}
     first = fake_llm.calls_for("nutrition")[0]
-    assert first["tool_mode"] == "ANY"
-    assert first["allowed_tools"] == ["get_nutrition_log", "handoff"]
-    out = state["messages"][2]["parts"][0]["function_response"]["response"]["output"]
-    assert "Baseline burn" in out and "154.3 lb" in out
+    assert first["tool_mode"] == "ANY" and first["allowed_tools"] == [
+        "get_nutrition_log",
+        "handoff",
+    ]
 
 
 async def test_red_flags_still_beat_a_requested_agent(graph, fake_llm: FakeLLM):

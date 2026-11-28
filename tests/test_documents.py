@@ -220,8 +220,10 @@ async def test_attachment_turn_goes_to_results_guide_and_reads_report(
     state = await graph.ainvoke(attach(doc.id), cfg(), context=ctx())
     assert state["route"] == {"agent": "report", "risk_level": "unknown", "reason": "attachment"}
     assert fake_llm.calls_for("supervisor") == []  # deterministic: no router call
-    note = state["messages"][0]["parts"][0]["text"]
-    assert note.startswith("<attached_documents>") and str(doc.id) in note
+    parts = [p["text"] for p in state["messages"][0]["parts"]]
+    assert parts[0].startswith("<patient_context>")
+    assert parts[1].startswith("<attached_documents>") and str(doc.id) in parts[1]
+    assert parts[2].startswith("<attached_reports>") and "Hemoglobin" in parts[2]  # prefetched
     assert state["message_meta"][0]["attachments"] == [{"id": str(doc.id), "filename": "cbc.pdf"}]
     out = state["messages"][2]["parts"][0]["function_response"]["response"]["output"]
     assert out["extraction"]["lab_results"][1]["name"] == "Hemoglobin"

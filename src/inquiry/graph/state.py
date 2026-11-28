@@ -34,6 +34,27 @@ class TurnInput(TypedDict):
     agent: NotRequired[str | None]  # specialist the UI asked for (validated by the API)
 
 
+class PendingTurn(TypedDict):
+    """The patient's turn as load_context composed it, before routing. `compose` appends it
+    (plus the routed agent's prefetched data) once the destination is known."""
+
+    parts: list[dict[str, Any]]  # context parts (tagged data), without the patient's text
+    text: str
+    attachments: list[dict[str, str]]  # [{id, filename}] for the UI
+
+
+class ContextWindow(TypedDict):
+    """Compaction of a long thread. Requests send a synthetic first user Content (the
+    original <patient_context>, this summary, and messages[start]'s own parts) followed by
+    messages[start + 1:]. `start` is always a patient turn, so no current-turn function
+    call loses its thought signature, and the window only moves forward. Derived
+    deterministically from state, so the sent prefix is stable between compactions."""
+
+    start: int
+    summary: str
+    turns: int  # patient turns folded into the summary so far
+
+
 class InquiryState(TypedDict, total=False):
     # Gemini Content dicts (JSON mode), exactly as sent to / received from the API.
     messages: Annotated[list[dict[str, Any]], append_only]
@@ -57,6 +78,11 @@ class InquiryState(TypedDict, total=False):
     record_seen: dict[str, list[str]]
     pending_attachments: list[str]  # document ids attached to this turn
     requested_agent: str | None  # this turn's TurnInput.agent, for the supervisor
+    pending_turn: PendingTurn | None  # composed by load_context, appended by compose
+    prefetched: str | None  # agent whose data compose put into this turn's user Content
+    handoff_to: str | None  # specialist named by the last handoff (skips the router)
+    window: ContextWindow | None  # compaction window (None: the whole thread is sent)
+    last_prompt_tokens: int  # prompt size of the latest specialist call (compaction trigger)
 
 
 @dataclass(frozen=True)

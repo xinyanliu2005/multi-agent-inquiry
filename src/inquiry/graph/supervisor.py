@@ -1,4 +1,9 @@
-"""Supervisor (hub): deterministic rules first, then a structured-output LLM router."""
+"""Supervisor (hub): deterministic rules first, then a structured-output LLM router.
+
+On a new turn the patient's message is still staged (`pending_turn`); the supervisor
+routes it and hands over to `compose`, which appends it with the routed agent's
+prefetched data. On a handoff re-entry the message is already in history: a handoff that
+names its target goes there directly (no router call), otherwise the router decides."""
 
 from __future__ import annotations
 
@@ -28,6 +33,7 @@ DESTINATIONS: tuple[str, ...] = (
     "general",
 )
 SPECIALISTS: tuple[str, ...] = ("inquiry", "knowledge", "report", "nutrition", "general")
+NEXT: tuple[str, ...] = (*DESTINATIONS, "compose")
 
 ROUTER_PROMPT = prompts.load("supervisor", with_safety=False)
 
@@ -38,13 +44,20 @@ class RouteDecision(BaseModel):
     reason: str = Field(description="One short sentence")
 
 
+def current_text(state: InquiryState) -> str:
+    """The patient's message for this turn: still staged on a new turn, already in
+    history on a handoff re-entry."""
+    pending = state.get("pending_turn")
+    return pending["text"] if pending else last_user_text(state.get("message_meta", []))
+
+
 def router_input(state: InquiryState) -> list[dict[str, Any]]:
     """A fresh single-message request: frozen system prompt + this rendered user turn."""
     meta = state.get("message_meta", [])
     history = transcript_for_router(state.get("messages", []), meta)
     sections = [
         f"<recent_conversation>\n{history or '(none)'}\n</recent_conversation>",
-        f"<current_message>\n{last_user_text(meta)}\n</current_message>",
+        f"<current_message>\n{current_text(state)}\n</current_message>",
     ]
     if state.get("hops", 0) > 0:
         sections.append(
@@ -56,16 +69,18 @@ def router_input(state: InquiryState) -> list[dict[str, Any]]:
 
 # No return annotation: an inferred type keeps the `runtime` parameter name LangGraph needs.
 def make_supervisor(llm: LLMClient, settings: Settings):
-    async def supervisor(state: InquiryState, runtime: Runtime[RunContext]) -> Command[Destination]:
+    async def supervisor(state: InquiryState, runtime: Runtime[RunContext]) -> Command[str]:
         hops = state.get("hops", 0)
 
-        def go(dest: Destination, **route: Any) -> Command[Destination]:
+        def go(dest: Destination, **route: Any) -> Command[str]:
             route = {"agent": dest, **route}
-            return Command(goto=dest, update={"route": route})
+            # A staged turn is appended by compose (with dest's prefetch) on the way.
+            target = "compose" if state.get("pending_turn") else dest
+            return Command(goto=target, update={"route": route})
 
         if hops == 0:
             # 1. Deterministic safety: red flags on the current message, before any LLM.
-            hit = red_flags.match(last_user_text(state.get("message_meta", [])))
+            hit = red_flags.match(current_text(state))
             if hit:
                 return go(
                     "emergency", risk_level="emergency", reason="red_flag", category=hit.category
@@ -79,7 +94,7 @@ def make_supervisor(llm: LLMClient, settings: Settings):
             if requested in SPECIALISTS:
                 return go(cast(Destination, requested), risk_level="unknown", reason="requested")
 
-        def router_down(reason: str) -> Command[Destination]:
+        def router_down(reason: str) -> Command[str]:
             """Without a router, a patient mid-conversation (e.g. answering the Care
             Navigator's questions) stays with the specialist they were talking to; a new
             conversation or a handoff goes to the front desk."""
@@ -91,6 +106,14 @@ def make_supervisor(llm: LLMClient, settings: Settings):
         # 3. Loop guard: too many handoffs this turn.
         if hops >= settings.max_hops:
             return go("general", risk_level="unknown", reason="hop_limit")
+
+        # 3b. A handoff that names a different specialist goes there without a router
+        # call. The router already assessed this message's risk at hop 0 (and red flags
+        # ran), so nothing is skipped for safety; the risk level carries over.
+        target = state.get("handoff_to")
+        if hops > 0 and target in SPECIALISTS and target != state.get("active_agent"):
+            risk = (state.get("route") or {}).get("risk_level", "unknown")
+            return go(cast(Destination, target), risk_level=risk, reason="handoff")
 
         # 4. LLM router (structured output).
         try:

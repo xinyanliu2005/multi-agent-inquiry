@@ -5,7 +5,7 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import SecretStr
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Gemini thinking levels. `minimal` is NOT accepted by gemini-3.8-flash (400), so the
@@ -101,7 +101,11 @@ class Settings(BaseSettings):
     # still limited per agent). Guarantees every function call in the shared history is
     # declared in every request. Switch to "per_agent" once `pytest -m live` confirms the
     # Gemini API accepts undeclared function calls in history.
-    tool_declarations: Literal["shared", "per_agent"] = "shared"
+    tool_declarations: Literal["shared", "per_agent"] = "per_agent"
+    # Compaction: once a specialist request exceeds this many prompt tokens, older turns are
+    # summarized and only the last `context_keep_turns` patient turns are sent verbatim.
+    context_compact_tokens: int = Field(default=24000, ge=0)  # 0 = never compact
+    context_keep_turns: int = Field(default=4, ge=2)
 
     # --- API --------------------------------------------------------------------------
     dev_default_user: str = "dev-user"

@@ -201,7 +201,11 @@ async def test_agent_cannot_execute_another_agents_tool(graph, fake_llm: FakeLLM
     assert await record(store) == []
 
 
-async def test_shared_mode_declares_the_same_tools_to_every_agent(graph, fake_llm: FakeLLM):
+async def test_shared_mode_declares_the_same_tools_to_every_agent(fake_llm: FakeLLM, settings):
+    shared = settings.model_copy(update={"tool_declarations": "shared"})
+    graph = build_graph(fake_llm, shared).compile(
+        checkpointer=InMemorySaver(), store=InMemoryStore()
+    )
     fake_llm.route("general").route("knowledge")
     fake_llm.reply("general", call_turn("handoff", {"reason": "medical question"}))
     fake_llm.reply("knowledge", text_turn("Answer."))
@@ -226,13 +230,11 @@ async def test_shared_mode_declares_the_same_tools_to_every_agent(graph, fake_ll
     )
 
 
-async def test_per_agent_mode_declares_only_own_tools(fake_llm: FakeLLM, settings):
-    per_agent = settings.model_copy(update={"tool_declarations": "per_agent"})
-    g = build_graph(fake_llm, per_agent).compile(
-        checkpointer=InMemorySaver(), store=InMemoryStore()
-    )
+async def test_per_agent_mode_declares_only_own_tools(graph, fake_llm: FakeLLM, settings):
+    """The default since 2026-11-28: ~650-1,240 fewer prompt tokens per request."""
+    assert settings.tool_declarations == "per_agent"
     fake_llm.route("knowledge").reply("knowledge", text_turn("Answer."))
-    await run(g, turn_input("what is asthma"))
+    await run(graph, turn_input("what is asthma"))
     (call,) = fake_llm.calls_for("knowledge")
     assert [t["name"] for t in call["tools"]] == [
         "handoff",

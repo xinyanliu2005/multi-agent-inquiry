@@ -8,6 +8,7 @@ implicit prompt caching effective.
 
 from __future__ import annotations
 
+import base64
 import json
 from collections.abc import Callable
 from typing import Any
@@ -665,3 +666,59 @@ def test_fallback_setting_is_a_comma_separated_chain():
     s = Settings(model_fallback=" gemini-3.5-flash-lite, ,gemini-3.1-flash-lite ")
     assert s.fallback_models == ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
     assert Settings(model_fallback="").fallback_models == ()
+
+
+async def test_compacted_request_on_the_wire_keeps_later_turns_byte_identical(settings):
+    """After compaction, the request starts with one synthetic user Content (summary +
+    the window's first patient turn); every later Content, thought signatures included,
+    is exactly what the API returned. Gemini validates signatures only from the latest
+    patient turn on, so the folded turns' signatures aren't needed."""
+    replies = iter(
+        text_stream(f"reply {n}", signature=base64.b64encode(f"sig-{n}".encode()).decode())
+        for n in range(3)
+    )
+
+    def respond(url: str, body: dict[str, Any]) -> httpx.Response:
+        if ":generateContent" in url:
+            system = body["systemInstruction"]["parts"][0]["text"]
+            if system.startswith("You condense"):
+                return httpx.Response(
+                    200,
+                    json={
+                        "candidates": [
+                            {
+                                "content": {
+                                    "role": "model",
+                                    "parts": [{"text": "Concerns: headache for two days."}],
+                                },
+                                "finishReason": "STOP",
+                            }
+                        ]
+                    },
+                )
+            return route_json("inquiry")
+        return next(replies)
+
+    rec = Recorder(respond)
+    tuned = settings.model_copy(update={"context_compact_tokens": 40, "context_keep_turns": 2})
+    graph = build_graph(client_for(rec), tuned).compile(
+        checkpointer=InMemorySaver(), store=InMemoryStore()
+    )
+    for text in ("我头疼", "两天了", "还有点发烧"):
+        await graph.ainvoke(turn_input(text), cfg(), context=ctx())
+
+    first, second, third = rec.bodies(":streamGenerateContent")
+    assert len(second["contents"]) == 3  # nothing to fold yet
+    head, *rest = third["contents"]
+    assert head["role"] == "user"
+    assert head["parts"][0] == first["contents"][0]["parts"][0]  # <patient_context> kept
+    assert head["parts"][1]["text"].startswith("<conversation_summary>")
+    assert "Concerns: headache for two days." in head["parts"][1]["text"]
+    assert head["parts"][2:] == second["contents"][2]["parts"]  # turn 2, as sent before
+    assert rest[0] == {
+        "role": "model",
+        "parts": [{"text": "reply 1"}, {"text": "", "thoughtSignature": "c2lnLTE="}],
+    }
+    assert rest[1] == {"role": "user", "parts": [{"text": "还有点发烧"}]}
+    assert third["systemInstruction"] == first["systemInstruction"]
+    assert third["tools"] == first["tools"]

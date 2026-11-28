@@ -79,12 +79,13 @@ sequenceDiagram
     A-->>U: SSE stream reads the queue
     T->>G: astream({"turn_input": ...}, thread_id, context, stream_mode=[custom, updates])
     G->>P: load latest checkpoint (thread_id)
-    G->>G: load_context (compose user Content; memory on first turn)
+    G->>G: load_context (stage the turn; memory on the first turn)
     G->>S: supervisor
-    S->>S: red-flag rules / attachment rule / hop limit
+    S->>S: red-flag rules / attachment rule / requested agent / hop limit
     S->>M: route (structured output, flash-lite, thinking=low)
-    S-->>G: Command(goto="inquiry")
+    S-->>G: Command(goto="compose")
     G-->>U: SSE route
+    G->>G: compose (compact a long thread; prefetch for the agent; append the turn)
     G->>X: inquiry (call_model)
     loop tool loop
         X->>M: generate_content_stream (thinking=medium)
@@ -103,18 +104,21 @@ sequenceDiagram
 
 ```mermaid
 flowchart TD
-    START((START)) --> LC[load_context]
+    START((START)) --> LC[load_context<br/>stage the turn]
     LC --> SUP{supervisor}
-    SUP -- red flag / LLM risk=emergency --> EM[emergency<br/>template, no LLM]
-    SUP -- attachment --> REP
-    SUP -- LLM route --> INQ & KNO & REP & GEN
+    SUP -- new turn --> CO[compose<br/>compact, prefetch, append]
+    CO -- red flag / LLM risk=emergency --> EM[emergency<br/>template, no LLM]
+    CO -- attachment --> REP
+    CO -- requested / LLM route --> INQ & KNO & REP & NUT & GEN
     INQ[inquiry 问诊] <--> INQT[inquiry_tools]
     KNO[knowledge 医学知识] <--> KNOT[knowledge_tools]
     REP[report 报告解读] <--> REPT[report_tools]
+    NUT[nutrition 营养] <--> NUTT[nutrition_tools]
     GEN[general 通用客服] <--> GENT[general_tools]
-    INQ & KNO & REP & GEN --> END1((END))
+    INQ & KNO & REP & NUT & GEN --> END1((END))
     EM --> END1
-    INQT & KNOT & REPT & GENT -. handoff .-> SUP
+    INQT & KNOT & REPT & NUTT & GENT -. handoff .-> SUP
+    SUP -- "handoff re-entry (named target or router)" --> INQ & KNO & REP & NUT & GEN
 ```
 
 ### 3.1 Agents
@@ -129,7 +133,7 @@ flowchart TD
 | **general** · *AI Front Desk* | Greetings, how to use the service, hospital FAQ, off-topic, fallback route, "what's in my record?" | `get_health_record`, `handoff` | `gemini-3.8-flash` / low | Short and friendly. Steers medical questions back through handoff. |
 | **emergency** | Immediate safety response | none | n/a | Fixed, localized template (911 / nearest ER / crisis line 988 by default) |
 
-Patient-facing names are AI care-team roles, never licensed titles ("doctor", "nurse"): California AB 489 (in force 2026-01-01) prohibits AI from implying a healthcare license. These are the tools each agent may *execute*. With `TOOL_DECLARATIONS=shared` (default) every specialist *declares* all of them (§7). Model and thinking level are per-agent env settings (`MODEL_<AGENT>`, `THINKING_<AGENT>`).
+Patient-facing names are AI care-team roles, never licensed titles ("doctor", "nurse"): California AB 489 (in force 2026-01-01) prohibits AI from implying a healthcare license. These are the tools each agent may *execute*, and (`TOOL_DECLARATIONS=per_agent`, the default since 2026-11-28) the only ones it *declares*; `shared` declares every specialist's tools to every agent (§7). Since the trackers, lab trends, and checklist landed, inquiry also has `get_tracker_log`, knowledge and general `get_preventive_checklist`, report `get_lab_history`, and nutrition `get_tracker_log`. Model and thinking level are per-agent env settings (`MODEL_<AGENT>`, `THINKING_<AGENT>`).
 
 ### 3.2 Routing: deterministic first, then LLM
 
@@ -139,15 +143,16 @@ The supervisor applies these steps in order, and the first match wins:
    - **Clause-scoped negation.** "没有胸痛，也没有呼吸困难" / "no chest pain or shortness of breath" is a typical answer to the inquiry agent's own screening questions and must not trigger. A negator (没有/无/未/否认/no/without/don't have…) governs a match only within the same clause, and only when no scope breaker (但是/现在/突然/but…) sits in between. Non-negating uses such as 没想到 and 无缘无故 are excluded.
    - **Educational framing.** "胸痛的常见原因有哪些" is a knowledge question. For physical categories only, a match is skipped when the text has an explicit educational marker and no personal or present-tense cue (我, 孩子, 现在, 突然, I, my, now…).
    - **Self-harm and poisoning are never skipped**, by either rule.
-2. **Attachments**: if this turn carries new document IDs, it goes to `report`.
+2. **Attachments**: if this turn carries new document IDs, it goes to `report`. A turn the UI asked for a specific specialist (`ChatIn.agent`, e.g. "Plan tomorrow") goes there.
 3. **Hop limit**: if `hops >= 2`, the turn goes to `general`.
+3b. **Named handoff**: on a handoff re-entry, if the handoff named a specialist (`handoff {reason, to}`) other than the one handing off, the turn goes there without a router call. Red flags and the router's risk check already ran on this message at hop 0, and the risk level carries over.
 4. **LLM router**: a structured-output call (`response_json_schema` from the Pydantic `RouteDecision`) over a compact rendering of recent turns plus the current message (and the handoff reason when re-entered). `risk_level == "emergency"` also sends the turn to `emergency`, which is defense in depth for phrasings the regexes miss. After a handoff, the router is never allowed to send the turn back to the agent that handed off.
 
-The router gets a fresh request each turn (frozen system instruction + one rendered user message), so it never replays shared history. If the router call fails (quota, outage, bad output), the turn goes to `general` rather than failing.
+The router gets a fresh request each turn (frozen system instruction + one rendered user message), so it never replays shared history. On a new turn it routes the **staged** message (`pending_turn`): the supervisor hands over to `compose`, which appends the turn only now, with the routed agent's prefetched data (§5.2). If the router call fails (quota, outage, bad output), a patient mid-conversation stays with the current specialist; otherwise the turn goes to `general` rather than failing.
 
 ### 3.3 Handoffs and the hop limit
 
-A specialist that realizes the request is outside its scope calls the `handoff(reason)` function. Its `{agent}_tools` node appends the function response and returns `Command(goto="supervisor", update={"hops": hops + 1, "handoff_reason": reason})`. The supervisor stops routing once `hops >= 2` and sends the turn to `general`. Together with `recursion_limit` and the per-turn tool budget, this keeps every turn bounded.
+A specialist that realizes the request is outside its scope calls the `handoff(reason, to?)` function. Its `{agent}_tools` node appends the function response and returns `Command(goto="supervisor", update={"hops": hops + 1, "handoff_reason": reason, "handoff_to": to})`. A named target saves the router call a handoff used to cost (agent → router → agent becomes agent → agent). The supervisor stops routing once `hops >= 2` and sends the turn to `general`. Together with `recursion_limit` and the per-turn tool budget, this keeps every turn bounded.
 
 Specialists **never** call each other directly. All coordination flows through the hub, which keeps responsibilities clear and the control flow auditable.
 
@@ -167,7 +172,8 @@ flowchart LR
 ```
 
 - `call_model` passes history through `render_for_agent`, streams a Gemini turn, forwards visible text deltas through `runtime.stream_writer`, and appends the model `Content` (all parts as JSON dicts, signatures intact) to state. Once `max_tool_rounds` is spent, it calls with function-calling mode `NONE`.
-- `run_tools` executes every function call from the last model turn, validates args against each tool's Pydantic model, and appends **one** user `Content` containing every `function_response`, each echoing its call `id`. A failure becomes `{"error": ...}` and is never dropped.
+- `run_tools` executes every function call from the last model turn, concurrently (`asyncio.gather`; consent-gated writes run one at a time after the rest), validates args against each tool's Pydantic model, and appends **one** user `Content` containing every `function_response` in the calls' order, each echoing its call `id`. A failure becomes `{"error": ...}` and is never dropped.
+- `call_model` records each reply's token usage in `message_meta` (`{prompt, cached, out, thoughts}`) and `last_prompt_tokens`, which drives compaction (§8.2). A forced first call (`must_start_with`) is skipped when `compose` already put the agent's data in the turn.
 - Failure handling: an `LLMError`, a blocked response, or a broken turn (`MALFORMED_FUNCTION_CALL`, `MISSING_THOUGHT_SIGNATURE`…) appends a canned model reply (`kind="fallback"`) instead of raising. History stays alternating, and the user sees the outcome after a refresh. Partial output of a blocked turn is never persisted (the UI gets a `replace` event).
 - `confirm` (only for agents with gated tools) runs each gated call's side-effect-free `precheck` and otherwise calls `interrupt()` once per gated call, recording `approved`/`declined`/`unchanged` in `state["confirmations"]`. Nothing in it writes anywhere, because the whole node re-runs on every resume (resume values match `interrupt()` calls by order). `run_tools` then executes all calls, gated ones included, using the recorded decision, so every response still goes back in one Content.
 
@@ -208,12 +214,18 @@ class InquiryState(TypedDict, total=False):  # checkpointed
     context_loaded: bool  # long-term memory injected for this thread?
     record_seen: dict[str, list[str]]  # health record entries this thread has seen
     pending_attachments: list[str]  # document ids for this turn
+    requested_agent: str | None  # ChatIn.agent for this turn
+    pending_turn: PendingTurn | None  # staged by load_context, appended by compose
+    prefetched: str | None  # agent whose data compose put into this turn
+    handoff_to: str | None  # specialist a handoff named (skips the router)
+    window: ContextWindow | None  # compaction: {start, summary, turns}
+    last_prompt_tokens: int  # size of the latest specialist request
 ```
 
 - `messages` uses the Gemini wire format directly: `{"role": "user" | "model", "parts": [...]}`, where parts are `text`, `function_call`, `function_response`, and (Phase 4) `file_data`, each optionally carrying a base64 `thought_signature`. They are produced by `part.model_dump(mode="json", exclude_none=True)` and passed back to the SDK unchanged.
 - `message_meta` is parallel to `messages`, because the API rejects unknown keys. It carries attribution (`agent`), a `kind` (`user`, `model`, `tool`, `emergency`, `fallback`), and for user turns the raw `text`, which the UI and router use without parsing the context part.
 - The `append_only` reducer only appends. That is invariant 1 in [CLAUDE.md](../CLAUDE.md), enforced at the type level.
-- A new turn's input is `turn_input`, not a message. `load_context` builds exactly one user `Content` per turn, which keeps strict user/model alternation and lets the first turn carry long-term memory as an extra part.
+- A new turn's input is `turn_input`, not a message. `load_context` stages its parts, and `compose` appends exactly one user `Content` per turn after routing. That keeps strict user/model alternation, lets the first turn carry long-term memory as an extra part, and lets any turn carry the routed agent's prefetched data.
 - Per-request facts (`user_id`, locale, emergency numbers) live in `RunContext`, not state.
 
 ---
@@ -251,7 +263,7 @@ Items written before the health record existed (`{value, ...}` keyed by field) a
 
 Memory is **never** templated into the system instruction. That would change the prompt every session and defeat implicit caching (invariant 2). Instead:
 
-1. On the first turn of a thread, `load_context` reads the health record, a 14-day summary of home readings (§5.6), and the 3 most recent conversation summaries, and puts them in a `<patient_context>…</patient_context>` text part **ahead of the user's text in the same user `Content`** (record capped at 6,000 characters). It then sets `context_loaded = True` and remembers which entries it showed (`record_seen`). Gemini has no system role inside `contents`, and a separate user message would break alternation. The tag and the instruction to treat it as data keep it from acting like instructions.
+1. On the first turn of a thread, `load_context` reads (concurrently) the health record (or a note that it is empty), a 14-day summary of home readings (§5.6), and the 3 most recent conversation summaries. After routing, `compose` puts them in a `<patient_context>…</patient_context>` text part **ahead of the user's text in the same user `Content`**, with the routed agent's prefetched data, if any, between them (record capped at 6,000 characters). It then sets `context_loaded = True` and remembers which entries it showed (`record_seen`). Gemini has no system role inside `contents`, and a separate user message would break alternation. The tag and the instruction to treat it as data keep it from acting like instructions.
 2. Saves made in the conversation (consent card) are already visible in history, because the `save_patient_info` call and response are part of the transcript.
 3. Edits the patient makes on the Health record page mid-conversation are not. On every later turn `load_context` compares the record with `record_seen`; if the patient added, edited, or removed entries (the conversation's own saves don't count), it adds a `<health_record_updated>` part naming the changed sections. The agent then calls `get_health_record` for the current version. The note costs nothing when nothing changed, and history stays append-only.
 4. A new session picks up everything at its own step 1.
@@ -396,7 +408,7 @@ The store's index config embeds only the `search_text` field, which only episode
 
 | Tool | Kind | Agents | Notes | Status |
 |---|---|---|---|---|
-| `handoff` | function | all specialists | `{reason}` → back to the supervisor | ✓ |
+| `handoff` | function | all specialists | `{reason, to}` → back to the supervisor; a named `to` (another specialist) is followed without a router call | ✓ |
 | `save_patient_info` | function | inquiry, report | `{field: enum[...], value, evidence}` → adds a health record entry. Consent via `interrupt()` (§5.3). Namespace from `runtime.context.user_id` | ✓ |
 | `get_health_record` | function | all specialists | `{sections: [...]}` (empty = all) → the caller's record as compact text (§5.4). Read-only | ✓ |
 | `get_nutrition_log` | function | nutrition | `{days}` (1–30) → plan, weights, meals, exercise, baseline, target, and daily balance, precomputed (§5.5). Read-only | ✓ |
@@ -417,7 +429,7 @@ All declarations use `parameters_json_schema` generated from Pydantic (titles st
 
 So the knowledge agent gets a **client-side search function** instead, querying authoritative sources directly so the allow-list holds by construction. **Decision: the NIH MedlinePlus web service** (free, no key, authoritative, English, which matches the product language). The tool queries MedlinePlus health topics and returns titles, URLs, and summaries for the agent to cite. Google Search grounding is not used: it is paid-only and can't be restricted to authoritative domains. Implementation (`tools/medlineplus.py`): `GET https://wsearch.nlm.nih.gov/ws/query?db=healthTopics&term=<query>&retmax=3`. The XML is parsed with the stdlib parser (expat ≥ 2.4.1 is safe from entity-expansion attacks), the highlight HTML is stripped, and only `https://medlineplus.gov/` URLs pass through. NLM's acceptable-use policy allows at most 85 requests/minute per IP, and the index updates daily, so results are cached in-process for 6 hours and calls are capped at 80/minute per process. Failures and empty results return function responses that tell the model to answer without sources; the prompt allows citing only URLs the tool returned.
 
-**Declared vs permitted tools.** Gemini's handling of a function call in history whose function isn't declared in the current request is undocumented. In a shared history that happens constantly (the inquiry agent's `save_patient_info` call is later replayed to the knowledge agent). So by default (`TOOL_DECLARATIONS=shared`) every specialist declares the union of all specialist tools, and `run_tools` executes only the agent's own (`AgentConfig.tools`), returning `{"error": "Tool '…' is not available to you…"}` otherwise. Each prompt names its allowed tools. `tests/live` includes a check that decides whether `per_agent` is safe to switch on.
+**Declared vs permitted tools.** Gemini's handling of a function call in history whose function isn't declared in the current request is undocumented. In a shared history that happens constantly (the inquiry agent's `save_patient_info` call is later replayed to the knowledge agent). The first default (`TOOL_DECLARATIONS=shared`) therefore declared the union of all specialist tools to every agent. A live test (2026-11-22, again 2026-11-28) showed undeclared calls in history are accepted, and declaring all 11 tools cost 650–1,240 prompt tokens per request with no caching benefit (system instructions differ per agent anyway). So since 2026-11-28 the default is `per_agent`: each specialist declares only its own tools. Either way `run_tools` executes only the agent's own (`AgentConfig.tools`), returning `{"error": "Tool '…' is not available to you…"}` otherwise, and each prompt names its allowed tools.
 
 ---
 
@@ -456,7 +468,7 @@ The SDK client is created lazily, so the app boots (and `/healthz` works) withou
 - Gemini 3+ strictly validates signatures on function-call turns: a missing one is a 400 (`MISSING_THOUGHT_SIGNATURE`). Text-turn signatures are recommended but not enforced.
 - The docs don't bind signatures to the system instruction or tool set. When switching models, you still resend them and "the backend manages compatibility".
 
-So the sanctioned transform is now **the identity**: `render_for_agent(messages)` validates roles and parts and returns a shallow copy. Nothing is stripped, merged, or reordered, so every agent sees the same byte-identical transcript. The only merging happens once, at capture time, in `PartAccumulator`: when a stream delivers text in pieces, adjacent unsigned text parts are concatenated (what a non-streamed response would contain), while signed parts, including the empty-text part that often carries the final signature, are kept exactly as received.
+So the sanctioned transform is **the identity**: `render_for_agent(messages)` validates roles and parts and returns a shallow copy. Nothing is stripped, merged, or reordered, so every agent sees the same byte-identical transcript. The one exception is compaction of long threads (2026-11-28; [context.md §10](context.md#10-size-compaction-instead-of-trimming)). Past `CONTEXT_COMPACT_TOKENS` (24k), `compose` summarizes older turns on the light model into `state["window"]`, and `render_for_agent(messages, window)` sends a synthetic first user `Content` (the original `<patient_context>`, the summary, and the window's first patient turn) followed by the later messages unchanged. This is safe because the docs say signatures are validated only for the current turn, from the latest patient message on ("we don't validate on previous turns"), and the window always starts at a patient turn. A live test confirmed it with a signed function call in the current turn. State stays append-only, and the rendering is deterministic, so the prefix is cacheable between compactions. The only merging happens once, at capture time, in `PartAccumulator`: when a stream delivers text in pieces, adjacent unsigned text parts are concatenated (what a non-streamed response would contain), while signed parts, including the empty-text part that often carries the final signature, are kept exactly as received.
 
 **Verification:**
 - `tests/test_gemini_client.py` drives the real graph and the real SDK over a mocked HTTP transport, and asserts that turn 2's request body contains turn 1's contents plus the model reply byte-identically (`thoughtSignature` included), with identical `systemInstruction` and `tools`.
@@ -489,11 +501,15 @@ Errors map most-specific first: `ClientError` 429 → `quota` (after the fallbac
 
 ### 8.5 Cost, quota, and latency levers (in order)
 
-1. Implicit caching (free and structural: invariants 1–2). `cached_content_token_count` is logged per turn.
-2. Per-route `thinking_level` (supervisor and general at `low`).
-3. Deterministic routing before LLM routing (emergencies cost zero calls), and no LLM call for titles.
-4. Router on Flash-Lite (its own free-tier quota), plus a fallback chain across separate quota buckets.
-5. Concise prompts and a bounded tool budget.
+1. **Fewer model calls per turn** (measured 2026-11-28; the graph itself is about 18 ms a turn, the model 9–34 s). Route first, then `compose` the turn with the routed agent's data: the Nutrition Coach's log and the attached reports' extractions are prefetched, and an empty record says so. A Coach turn went from 3 calls to 1. A handoff that names its target skips the router. Calls within a tool round run concurrently.
+2. **Fewer tokens per call.** Each agent declares only its own tools (650–1,240 fewer prompt tokens per request than declaring all 11), and long threads compact at 24k prompt tokens.
+3. Implicit caching (free and structural: invariants 1–2; only above about 4,096 prompt tokens on 3.x Flash). `cached_content_token_count` is logged per turn, and each reply's usage is kept in `message_meta`.
+4. Per-route `thinking_level` (supervisor and general at `low`). Thinking was 900–1,900 of a Coach reply's output tokens, so this is the next lever if latency matters.
+5. Deterministic routing before LLM routing (emergencies cost zero calls), and no LLM call for titles.
+6. Router on Flash-Lite (its own free-tier quota), plus a fallback chain across separate quota buckets.
+7. Concise prompts and a bounded tool budget.
+
+Considered and rejected: `durability="exit"` checkpoints (about 4× less storage, but "Try again" forks from a mid-turn checkpoint and a crash would lose the turn), and compiled subgraphs per agent (§3.4).
 
 ---
 
@@ -645,10 +661,10 @@ Why ID tokens rather than access tokens: the API is the UI's only backend, and S
 | Layer | What | How |
 |---|---|---|
 | Unit | Reducers, `render_for_agent`, `PartAccumulator`, red-flag rules, templates, tool error paths, MedlinePlus parsing/cache/rate limit, PDF validation, extraction pipeline, re-upload on expiry | pytest + `FakeLLM` (no network) |
-| Graph | Routing, emergency (zero LLM calls), handoff, hop limit, router fallback, tool budget, blocked/failed turns, memory injection, multi-turn persistence, stream events, consent approve/decline/unchanged, multiple prompts per turn, tool permissions, shared vs per-agent declarations, health record (append vs replace, every specialist reads it, caller-only, mid-conversation change notes), weight plan (hand-checked energy math, caps and floors, refused plans, carried-forward weight, requested-agent routing that red flags still beat, caller-only log), regenerate (incl. after a handoff), summary schedule, recall by meaning / words / recency, only summaries embedded, attachment routing, `get_report`/`ask_report` ownership, PDF never in history, tracker classification (AHA and blood sugar bands), first-turn readings summary, caller-only tracker tool, lab matching that never merges units, the Results Guide's history tool, MyHealthfinder parsing (titles verbatim, link allow-list), cache, inputs never logged, the Librarian's forced first call | Compile with `InMemorySaver` + `InMemoryStore` |
-| Contract | Each agent's request carries the previous request's contents byte-identically, with signatures, identical system instruction and tools; Files API resumable upload and `generate_text` wire format | Real graph + real google-genai SDK + `httpx.MockTransport` |
+| Graph | Routing, emergency (zero LLM calls), handoff, hop limit, router fallback, tool budget, blocked/failed turns, memory injection, multi-turn persistence, stream events, consent approve/decline/unchanged, multiple prompts per turn, tool permissions, shared vs per-agent declarations, health record (append vs replace, every specialist reads it, caller-only, mid-conversation change notes), weight plan (hand-checked energy math, caps and floors, refused plans, carried-forward weight, requested-agent routing that red flags still beat, caller-only log), regenerate (incl. after a handoff), summary schedule, recall by meaning / words / recency, only summaries embedded, attachment routing, `get_report`/`ask_report` ownership, PDF never in history, tracker classification (AHA and blood sugar bands), first-turn readings summary, caller-only tracker tool, lab matching that never merges units, the Results Guide's history tool, MyHealthfinder parsing (titles verbatim, link allow-list), cache, inputs never logged, the Librarian's forced first call, route-then-compose (staged message routed, appended once, red flags first), prefetch for the Coach and attached reports (one model call), named handoffs (no router call; never back to the same agent), concurrent tool rounds in call order, token usage in meta, compaction (trigger, window rendering, stable prefix, patient context kept, failure falls back to the whole thread, off switch) | Compile with `InMemorySaver` + `InMemoryStore` |
+| Contract | Each agent's request carries the previous request's contents byte-identically, with signatures, identical system instruction and tools; after compaction, the kept turns are byte-identical on the wire behind one synthetic first Content; Files API resumable upload and `generate_text` wire format | Real graph + real google-genai SDK + `httpx.MockTransport` |
 | Integration | API end to end, resume after a process restart, ownership, run lease, delete, 20 concurrent turns on a 3-connection pool, consent → resume → health record → next session → forget, the record page API, the weight plan API (estimates, typed calories, not-food, model down, MET at the logged weight, 30-day trend, delete), regenerate + AI titles (a rename wins) + summaries + delete, summary catch-up after a failure, upload → extraction → attach → Results Guide → session-delete cleanup, upload validation, the trackers / labs / preventive API (MyHealthfinder mocked), export + delete everything (PDF download, only the caller's data, ratings gone) | docker Postgres, `-m integration` |
-| Live | Real API accepts stored history (incl. replay under a different system prompt and undeclared tools in history); real Files API upload + extraction; real embeddings still clear (and unrelated queries miss) the 0.77 recall cutoff | `-m live`, needs a key |
+| Live | Real API accepts stored history (incl. replay under a different system prompt, undeclared tools in history, and a compacted history whose current turn holds a signed function call); real Files API upload + extraction; real embeddings still clear (and unrelated queries miss) the 0.77 recall cutoff | `-m live`, needs a key |
 | Evals | Emergency recall (100%, 93 cases zh/en incl. negation and educational negatives), routing accuracy (≥ 95% target, 36 cases), extraction field accuracy (synthetic CBC, lipid panel, invoice; `run_extraction.py`), answer groundedness (later) | `evals/` (synthetic only) |
 | Logging | A full turn through the real SDK and a MedlinePlus-style URL leave no patient text in the logs; every line carries the request id | `tests/test_logging.py` |
 | Load | 100 concurrent patients through the real API, graph, and Postgres with a scripted model (§10.1) | `evals/loadtest.py` (no key) |

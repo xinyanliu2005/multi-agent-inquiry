@@ -185,3 +185,49 @@ async def test_recall_by_meaning_still_matches_the_calibrated_cutoff():
         assert top.key == expected and (top.score or 0) >= MIN_SCORE, (query, top.key, top.score)
     top = (await store.asearch(episodes_ns("u"), query="what time do you open", limit=1))[0]
     assert (top.score or 0) < MIN_SCORE, top.score
+
+
+async def test_compacted_history_with_a_current_turn_tool_call_is_accepted(llm: GeminiClient):
+    """Compaction (2026-11-28) drops whole earlier turns and starts the request with a
+    synthetic user Content. The case that matters: the CURRENT turn holds a signed
+    function call and its response, and must still validate after the cut."""
+    from inquiry.llm.history import render_for_agent
+
+    tools = [HANDOFF.declaration()]
+
+    async def call(contents: list[dict], system: str, label: str):
+        turn = await llm.stream_turn(
+            label=label,
+            model=S.model_default,
+            system=system,
+            tools=tools,
+            contents=contents,
+            thinking="low",
+            on_text=lambda _: None,
+        )
+        assert turn.outcome == "ok", turn
+        return turn
+
+    def respond(turn_content: dict) -> dict:
+        c = next(p["function_call"] for p in turn_content["parts"] if "function_call" in p)
+        fr = {"name": c["name"], "response": {"output": "handed off"}}
+        if c.get("id"):
+            fr["id"] = c["id"]
+        return {"role": "user", "parts": [{"function_response": fr}]}
+
+    history = [user("What's the weather like on Mars? Use the handoff tool.")]
+    a1 = await call(history, AGENT_A, "live-c1")
+    assert a1.function_calls, "model did not hand off; rerun"
+    history += [a1.content, respond(a1.content)]
+    history.append((await call(history, AGENT_B, "live-c2")).content)
+    start = len(history)
+    history.append(user("And on Venus? Use the handoff tool again."))
+    a2 = await call(history, AGENT_A, "live-c3")
+    assert a2.function_calls, "model did not hand off; rerun"
+    history += [a2.content, respond(a2.content)]
+
+    window = {"start": start, "summary": "The user asked about the weather on Mars.", "turns": 1}
+    compacted = render_for_agent(history, window)
+    assert len(compacted) == 3 and compacted[1] == a2.content
+    final = await call(compacted, AGENT_B, "live-c4")
+    print("compacted request usage:", final.usage)

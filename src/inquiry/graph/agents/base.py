@@ -13,6 +13,7 @@ Both were reproduced against langgraph 1.2.24 (see docs/architecture.md §3.4).
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Hashable
 from dataclasses import dataclass, field
@@ -81,6 +82,17 @@ def acted_this_turn(state: InquiryState, agent: str) -> bool:
     return False
 
 
+def usage_of(usage: dict[str, Any]) -> dict[str, int]:
+    """Token counts of one model call, compactly (for message_meta and compaction)."""
+    keys = {
+        "prompt": "prompt_token_count",
+        "cached": "cached_content_token_count",
+        "out": "candidates_token_count",
+        "thoughts": "thoughts_token_count",
+    }
+    return {k: int(usage[v]) for k, v in keys.items() if usage.get(v) is not None}
+
+
 def next_step(state: InquiryState) -> Literal["tools", "confirm", "done"]:
     finish = state.get("last_finish")
     return finish if finish in ("tools", "confirm") else "done"
@@ -113,7 +125,14 @@ def add_agent(
         over_budget = state.get("tool_rounds", 0) >= settings.max_tool_rounds
         tool_mode: Literal["AUTO", "NONE", "ANY"] = "NONE" if over_budget else "AUTO"
         allowed: tuple[str, ...] = ()
-        if cfg.must_start_with and not over_budget and not acted_this_turn(state, cfg.name):
+        # A forced first lookup is pointless when compose already put this agent's data in
+        # the patient's turn (prefetch): the first call can answer straight away.
+        if (
+            cfg.must_start_with
+            and not over_budget
+            and state.get("prefetched") != cfg.name
+            and not acted_this_turn(state, cfg.name)
+        ):
             tool_mode, allowed = "ANY", cfg.must_start_with
 
         def canned(kind: str, event: str, detail: str) -> dict[str, Any]:
@@ -135,7 +154,7 @@ def add_agent(
                 model=settings.model_for(cfg.name),
                 system=cfg.system_prompt,
                 tools=declared,
-                contents=render_for_agent(state.get("messages", [])),
+                contents=render_for_agent(state.get("messages", []), state.get("window")),
                 thinking=settings.thinking_for(cfg.name),
                 tool_mode=tool_mode,
                 allowed_tools=allowed,
@@ -166,10 +185,15 @@ def add_agent(
                 for c in turn.function_calls
             )
             finish = "confirm" if gated else "tools"
-        return add_message(turn.content, agent=cfg.name, kind="model") | {
+        update = add_message(turn.content, agent=cfg.name, kind="model")
+        usage = usage_of(turn.usage)
+        if usage:  # context-size telemetry beside the message (never sent to the model)
+            update["message_meta"][0]["usage"] = usage
+        return update | {
             "last_finish": finish,
             "active_agent": cfg.name,
             "confirmations": None,
+            "last_prompt_tokens": usage.get("prompt", state.get("last_prompt_tokens", 0)),
         }
 
     async def confirm(state: InquiryState, runtime: Runtime[RunContext]) -> dict[str, Any]:
@@ -195,11 +219,9 @@ def add_agent(
     async def run_tools(state: InquiryState, runtime: Runtime[RunContext]) -> Command[str]:
         calls = function_calls(state.get("messages", [])[-1])
         decisions = state.get("confirmations") or {}
-        responses: list[dict[str, Any]] = []
-        handoff: str | None = None
         writer = runtime.stream_writer
 
-        for i, call in enumerate(calls):
+        async def execute(i: int, call: dict[str, Any]) -> ToolResult:
             name = call.get("name", "")
             key = call_key(i, call)
             tool = cfg.tool(name)
@@ -226,26 +248,49 @@ def add_agent(
                     except Exception as e:  # report, never drop (invariant 12)
                         log.exception("tool %s failed", name)
                         result = ToolResult(error=f"Tool failed: {type(e).__name__}")
-            writer(
-                {
-                    "type": "tool",
-                    "agent": cfg.name,
-                    "name": name,
-                    "status": "error" if result.error else "ok",
-                }
-            )
-            fr: dict[str, Any] = {"name": name, "response": result.response()}
+            status = "error" if result.error else "ok"
+            writer({"type": "tool", "agent": cfg.name, "name": name, "status": status})
+            return result
+
+        # Calls in one round are independent lookups (MedlinePlus, the store, an
+        # ask_report side call), so they run concurrently; consent-gated writes run one
+        # at a time after them. Responses keep the calls' order either way.
+        results: dict[int, ToolResult] = {}
+        gated = {
+            i
+            for i, c in enumerate(calls)
+            if (t := cfg.tool(c.get("name", ""))) is not None and t.needs_confirmation
+        }
+        free = [i for i in range(len(calls)) if i not in gated]
+        for i, result in zip(
+            free, await asyncio.gather(*(execute(i, calls[i]) for i in free)), strict=True
+        ):
+            results[i] = result
+        for i in sorted(gated):
+            results[i] = await execute(i, calls[i])
+
+        responses: list[dict[str, Any]] = []
+        handoff: str | None = None
+        handoff_to: str | None = None
+        for i, call in enumerate(calls):
+            result = results[i]
+            fr: dict[str, Any] = {"name": call.get("name", ""), "response": result.response()}
             if call.get("id"):
                 fr["id"] = call["id"]
             responses.append({"function_response": fr})
-            handoff = handoff or result.handoff
+            if handoff is None and result.handoff is not None:
+                handoff, handoff_to = result.handoff, result.handoff_to
 
         # All responses for one model turn go back in ONE user Content (invariant 12).
         update = add_message({"role": "user", "parts": responses}, agent=cfg.name, kind="tool")
         update["tool_rounds"] = state.get("tool_rounds", 0) + 1
         update["confirmations"] = None
         if handoff is not None:
-            update |= {"hops": state.get("hops", 0) + 1, "handoff_reason": handoff}
+            update |= {
+                "hops": state.get("hops", 0) + 1,
+                "handoff_reason": handoff,
+                "handoff_to": handoff_to,
+            }
             return Command(goto="supervisor", update=update)
         return Command(goto=cfg.name, update=update)
 

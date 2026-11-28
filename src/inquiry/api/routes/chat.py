@@ -139,12 +139,17 @@ async def resume(
 
 async def last_turn_start(graph: Any, session_id: uuid.UUID) -> str | None:
     """The checkpoint where the latest turn was about to be routed: `next` is the
-    supervisor and the newest message is the patient's (a handoff re-entry ends on a tool
-    response instead). Checkpoint ids are time-ordered, so this is the current turn even
-    after earlier regenerations left other branches behind."""
+    supervisor and the patient's message is staged (`pending_turn`; compose appends it
+    after routing). Threads from before compose existed appended it first, so a newest
+    message from the patient counts too. A handoff re-entry has neither. Checkpoint ids
+    are time-ordered, so this is the current turn even after earlier regenerations left
+    other branches behind."""
     async for snap in graph.aget_state_history(thread(session_id), limit=300):
-        meta = (snap.values or {}).get("message_meta") or []
-        if tuple(snap.next) == ("supervisor",) and meta and meta[-1].get("kind") == "user":
+        values = snap.values or {}
+        meta = values.get("message_meta") or []
+        staged = bool(values.get("pending_turn"))
+        legacy = bool(meta) and meta[-1].get("kind") == "user"
+        if tuple(snap.next) == ("supervisor",) and (staged or legacy):
             return snap.config["configurable"]["checkpoint_id"]
     return None
 

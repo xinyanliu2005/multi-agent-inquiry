@@ -31,6 +31,7 @@ class ToolResult:
     output: Any = None
     error: str | None = None
     handoff: str | None = None  # set by `handoff`: reason to return to the supervisor
+    handoff_to: str | None = None  # the specialist `handoff` named, if it named one
 
     def response(self) -> dict[str, Any]:
         # Gemini convention: "output" for results, "error" for failures. Failures are

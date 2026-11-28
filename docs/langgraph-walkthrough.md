@@ -72,7 +72,7 @@ async def load_context(state: InquiryState, runtime: Runtime[RunContext]) -> dic
     update = {"hops": 0, "tool_rounds": 0, "handoff_reason": None, "turn_input": None, ...}
     turn = state.get("turn_input")
     if not turn:
-        return update  # resume / regenerate: nothing to append
+        return update  # resume / regenerate: nothing to stage
     parts = []
     if not state.get("context_loaded"):  # first turn: the health record rides along
         context, seen = await render_patient_context(runtime.store, runtime.context.user_id)
@@ -85,17 +85,17 @@ async def load_context(state: InquiryState, runtime: Runtime[RunContext]) -> dic
         if changed:
             parts.append({"text": record_update_note(changed)})  # <health_record_updated>
         update["record_seen"] = record_seen(entries)
-    parts.append({"text": turn["text"]})
-    return update | add_message(
-        {"role": "user", "parts": parts}, agent=None, kind="user", text=turn["text"]
-    )
+    # Staged, not appended: the supervisor routes first, then compose appends it with
+    # the routed agent's prefetched data (see 2.3).
+    return update | {"pending_turn": {"parts": parts, "text": turn["text"], ...}}
 ```
 
-**In this project:** `load_context`, `supervisor`, `emergency`, and for each specialist `{agent}` (call_model), `{agent}_tools` (run_tools), and for inquiry/report `{agent}_confirm` (consent).
+**In this project:** `load_context`, `supervisor`, `compose`, `emergency`, and for each specialist `{agent}` (call_model), `{agent}_tools` (run_tools), and for inquiry/report `{agent}_confirm` (consent).
 
 ### 2.3 Edges, conditional edges, and `Command` (routing)
 
 - **Static edge:** always go A → B (`START → load_context → supervisor`).
+- **Route, then compose.** The supervisor routes the *staged* message and hands over to `compose`, which appends it as one user `Content` plus the routed agent's data: the AI Nutrition Coach's 7-day log, or the Results Guide's attached report extractions. Their first model call can then answer instead of spending a round trip on a lookup (a Coach turn went from two or three model calls to one, measured live 2026-11-28). `compose` also compacts long threads (2.5). Routing before appending is what makes the prefetch possible without ever editing history.
 - **Conditional edge:** a function inspects state and returns the next node name (used after `call_model`: tools or done).
 - **`Command`:** a node returns *both* a state update *and* where to go next. It's ideal for a supervisor, because the routing decision and its bookkeeping happen in one place.
 
@@ -109,6 +109,8 @@ async def supervisor(state: InquiryState, runtime: Runtime[RunContext]) -> Comma
             return go("report", reason="attachment")
     if state.get("hops", 0) >= settings.max_hops:  # 3. loop guard
         return go("general", reason="hop_limit")
+    if hops and (to := state.get("handoff_to")) not in (None, state["active_agent"]):
+        return go(to, reason="handoff")  # 3b. the handoff named its target: no router call
     try:  # 4. LLM: structured output
         decision = await llm.generate_json(
             label="supervisor", schema=RouteDecision, contents=router_input(state), ...
@@ -149,7 +151,9 @@ return Command(goto=cfg.name, update=update)  # keep looping
 
 ### 2.5 Cycles (the agent ⇄ tool loop)
 
-`call_model → run_tools → call_model → ...` is a **cycle**, and graphs that allow cycles are LangGraph's core difference from DAG pipeline tools. Termination comes from the model replying with text and no function calls. Backstops are a per-turn tool budget (after `max_tool_rounds` the model is called with function-calling mode `NONE`) and the `recursion_limit` config.
+`call_model → run_tools → call_model → ...` is a **cycle**, and graphs that allow cycles are LangGraph's core difference from DAG pipeline tools. Termination comes from the model replying with text and no function calls. Backstops are a per-turn tool budget (after `max_tool_rounds` the model is called with function-calling mode `NONE`) and the `recursion_limit` config. Within one round, `run_tools` runs the calls concurrently (`asyncio.gather`; consent-gated writes one at a time after them) and returns the responses in the calls' order.
+
+**Compaction.** Each reply records its token usage in `message_meta` and `last_prompt_tokens`. When the previous request passed `CONTEXT_COMPACT_TOKENS` (24k by default), `compose` summarizes the older turns on the light model and moves a `window` forward. `render_for_agent` then sends one synthetic first user `Content` (the original `<patient_context>`, the summary, and the window's first patient turn) followed by the later messages unchanged. State stays append-only, and the cut always lands on a patient turn. Gemini validates thought signatures only from the latest patient turn on, and a live test confirms a compacted history with a current-turn tool call is accepted. See [context.md](context.md) §10.
 
 ```python
 async def call_model(state: InquiryState, runtime: Runtime[RunContext]) -> dict:
@@ -160,7 +164,7 @@ async def call_model(state: InquiryState, runtime: Runtime[RunContext]) -> dict:
             model=settings.model_for(cfg.name),
             system=cfg.system_prompt,
             tools=cfg.declarations,  # frozen
-            contents=render_for_agent(state["messages"]),  # identity: signatures intact
+            contents=render_for_agent(state["messages"], state.get("window")),  # signatures intact
             thinking=settings.thinking_for(cfg.name),
             tool_mode="NONE" if over_budget else "AUTO",
             on_text=lambda t: writer({"type": "token", "agent": cfg.name, "text": t}),
@@ -284,10 +288,11 @@ A patient writes: *"我这两天一直头痛，还有点发烧"* ("I've had a he
 | Super-step | What runs | State change | Checkpoint |
 |---|---|---|---|
 | input | `turn_input` written | `turn_input = {...}` | ✓ |
-| 1 | `load_context` (first turn) reads the Store, composes the user `Content` | `messages += [user: <patient_context>? + text]`, `hops = 0` | ✓ |
+| 1 | `load_context` (first turn) reads the Store (record, readings, summaries, concurrently) and stages the turn | `pending_turn = {parts: [<patient_context>], text}`, `hops = 0` | ✓ (the "Try again" fork point) |
 | 2 | `supervisor`: no red flags (headache + mild fever isn't one), no attachments; Flash-Lite router returns `{agent: inquiry, risk: medium}` | `route` | ✓ → SSE `route` |
-| 3 | `inquiry` (call_model): Gemini streams follow-up questions (how high is the fever? neck stiffness? sudden or gradual?) | `messages += [model]` (signature intact) | ✓ → SSE `token`… |
-| 4 | no function calls, so `next_step` → END | none | ✓ → SSE `done` |
+| 3 | `compose`: no compaction needed, no prefetch for inquiry; appends the turn | `messages += [user: <patient_context> + text]`, `pending_turn = None` | ✓ |
+| 4 | `inquiry` (call_model): Gemini streams follow-up questions (how high is the fever? neck stiffness? sudden or gradual?) | `messages += [model]` (signature intact), `usage` in meta | ✓ → SSE `token`… |
+| 5 | no function calls, so `next_step` → END | none | ✓ → SSE `done` |
 
 Next turn: *"38.5度，没有脖子僵硬，对青霉素过敏"* ("38.5°C, no neck stiffness, allergic to penicillin"). The red-flag layer sees "没有脖子僵硬" as negated, so it doesn't fire. The router keeps the turn on `inquiry` (it is a follow-up answer). The agent calls `save_patient_info(allergies, penicillin)`, which leads to `inquiry_confirm`, then `interrupt`. The run pauses with a checkpoint, and the UI asks for consent. On resume the allergy is added to the health record, the agent continues, and in a **new session next week**, `load_context` already includes the allergy.
 

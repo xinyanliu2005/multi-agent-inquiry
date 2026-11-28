@@ -1,4 +1,7 @@
-"""First node of every run: reset per-turn counters and compose the user turn."""
+"""First node of every run: reset per-turn counters and prepare the patient's turn.
+
+The turn is staged in `pending_turn`, not appended: the supervisor routes first, then
+`compose` appends it with the routed agent's prefetched data (graph/compose.py)."""
 
 from __future__ import annotations
 
@@ -6,7 +9,7 @@ from typing import Any
 
 from langgraph.runtime import Runtime
 
-from inquiry.graph.state import Attachment, InquiryState, RunContext, add_message
+from inquiry.graph.state import Attachment, InquiryState, RunContext
 from inquiry.memory.long_term import (
     changed_sections,
     list_entries,
@@ -25,15 +28,17 @@ async def load_context(state: InquiryState, runtime: Runtime[RunContext]) -> dic
         "last_finish": None,
         "route": None,
         "turn_input": None,
+        "handoff_to": None,
+        "prefetched": None,
     }
     turn = state.get("turn_input")
     if not turn:
         return update
 
-    # One user Content per turn keeps history strictly alternating user/model. On the
-    # first turn of a thread, long-term memory rides along as an extra (tagged) part; on
-    # later turns, a short note says which record sections the patient has since changed
-    # (the model then fetches them with get_health_record).
+    # One user Content per turn keeps history strictly alternating user/model (compose
+    # appends it). On the first turn of a thread, long-term memory rides along as an extra
+    # (tagged) part; on later turns, a short note says which record sections the patient
+    # has since changed (the model then fetches them with get_health_record).
     parts: list[dict[str, Any]] = []
     store, user = runtime.store, runtime.context.user_id
     if not state.get("context_loaded"):
@@ -52,17 +57,14 @@ async def load_context(state: InquiryState, runtime: Runtime[RunContext]) -> dic
     attachments = list(turn.get("attachments") or [])
     if attachments:
         parts.append({"text": attachment_note(attachments)})
-    parts.append({"text": turn["text"]})
 
     update["pending_attachments"] = [a["id"] for a in attachments]
     update["requested_agent"] = turn.get("agent")
-    update |= add_message(
-        {"role": "user", "parts": parts}, agent=None, kind="user", text=turn["text"]
-    )
-    if attachments:
-        update["message_meta"][0]["attachments"] = [
-            {"id": a["id"], "filename": a["filename"]} for a in attachments
-        ]
+    update["pending_turn"] = {
+        "parts": parts,
+        "text": turn["text"],
+        "attachments": [{"id": a["id"], "filename": a["filename"]} for a in attachments],
+    }
     return update
 
 

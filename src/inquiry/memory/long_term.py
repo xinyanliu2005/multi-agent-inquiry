@@ -15,6 +15,7 @@ from model output (invariant 7). Chat writes only happen after patient consent.
 
 from __future__ import annotations
 
+import asyncio
 import re
 import uuid
 from collections.abc import Iterable, Sequence
@@ -289,14 +290,24 @@ async def render_patient_context(
     """
     if store is None:
         return None, {}
-    from inquiry.memory.episodes import recent_episodes, render_episodes  # (import cycle)
+    from inquiry.memory.episodes import (  # (import cycle)
+        memory_enabled,
+        recent_episodes,
+        render_episodes,
+    )
     from inquiry.vitals import recent_summary
 
-    entries = await list_entries(store, user_id)
-    from inquiry.memory.episodes import memory_enabled  # (import cycle)
+    async def episodes_if_on() -> list[Any]:
+        return (
+            await recent_episodes(store, user_id, limit=3)
+            if await memory_enabled(store, user_id)
+            else []
+        )
 
-    on = await memory_enabled(store, user_id)
-    episodes = await recent_episodes(store, user_id, limit=3) if on else []
+    # Independent store reads, issued together (one pooled connection each).
+    entries, episodes, readings = await asyncio.gather(
+        list_entries(store, user_id), episodes_if_on(), recent_summary(store, user_id, days=14)
+    )
     blocks: list[str] = []
     if entries:
         record = render_record(entries)
@@ -308,7 +319,13 @@ async def render_patient_context(
             "details when they matter, and call get_health_record for the latest version.\n"
             + record
         )
-    readings = await recent_summary(store, user_id, days=14)
+    else:
+        # Saying so costs a few tokens and saves a get_health_record round trip: without
+        # it, an agent told to check the record can't tell "empty" from "not shown".
+        blocks.append(
+            "Health record: the patient hasn't recorded anything yet. You'll be told if "
+            "they add something during this conversation."
+        )
     if readings:
         blocks.append(
             "Home readings the patient logged (ranges classified by the app; "
