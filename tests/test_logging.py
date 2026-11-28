@@ -3,33 +3,16 @@ leave no patient text in the logs; every line carries the request id."""
 
 from __future__ import annotations
 
-import logging
-
 import httpx
-import pytest
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.store.memory import InMemoryStore
 
 from conftest import cfg, ctx, turn_input
 from inquiry.graph.builder import build_graph
-from inquiry.observability import QUIET_LOGGERS, RequestIdFilter, configure_logging, request_id
+from inquiry.observability import request_id
 from test_gemini_client import Recorder, client_for, route_json, text_stream
 
 SECRET = "ZEBRA-7731"  # stands in for anything the patient types
-
-
-@pytest.fixture
-def app_logging(caplog: pytest.LogCaptureFixture):
-    saved = {n: logging.getLogger(n).level for n in QUIET_LOGGERS}
-    root = logging.getLogger()
-    handlers, level = root.handlers[:], root.level
-    configure_logging(logging.DEBUG)
-    caplog.handler.addFilter(RequestIdFilter())
-    caplog.set_level(logging.DEBUG)
-    yield caplog
-    root.handlers, root.level = handlers, level
-    for name, lvl in saved.items():
-        logging.getLogger(name).setLevel(lvl)
 
 
 async def test_a_turn_through_the_real_sdk_logs_no_patient_text(app_logging, settings):

@@ -22,6 +22,7 @@ from inquiry.config import Settings
 from inquiry.llm.client import LLMClient
 from inquiry.memory.episodes import transcript
 from inquiry.memory.long_term import list_entries, render_record, reports_ns
+from inquiry.vitals import recent_summary
 
 PROMPT = prompts.load("visit_summary", with_safety=False)
 
@@ -78,11 +79,13 @@ async def make_summary(
 ) -> VisitSummary:
     record = render_record(await list_entries(store, user_id)) if store else ""
     reports = await reports_text(store, user_id, document_ids) if store else ""
+    readings = await recent_summary(store, user_id, days=30) if store else None
     text = "\n\n".join(
         [
             f"<conversation>\n{transcript(ui)}\n</conversation>",
             _tag("health_record", record or "(empty)"),
             _tag("reports", reports or "(none)"),
+            _tag("home_readings", readings or "(none)"),
         ]
     )
     return await llm.generate_json(

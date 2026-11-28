@@ -26,6 +26,7 @@ class FeedbackRepo(Protocol):
     ) -> None: ...
     async def delete(self, user_id: str, session_id: uuid.UUID, message_key: str) -> bool: ...
     async def for_session(self, user_id: str, session_id: uuid.UUID) -> dict[str, int]: ...
+    async def for_user(self, user_id: str) -> list[dict[str, Any]]: ...
     async def quality(self, days: int) -> dict[str, Any]: ...
 
 
@@ -73,6 +74,23 @@ class PgFeedbackRepo:
                 )
             ).fetchall()
         return {r["message_key"]: r["rating"] for r in rows}
+
+    async def for_user(self, user_id: str) -> list[dict[str, Any]]:
+        """Every rating this patient gave (for their data export)."""
+        async with self.pool.connection() as conn:
+            rows = await (
+                await conn.execute(
+                    "SELECT session_id, message_key, agent, rating, reason, comment, excerpt,"
+                    " created_at, updated_at FROM feedback WHERE user_id = %s"
+                    " ORDER BY created_at",
+                    (user_id,),
+                )
+            ).fetchall()
+        return [
+            {**r, "session_id": str(r["session_id"]), "rating": "up" if r["rating"] > 0 else "down",
+             "created_at": r["created_at"].isoformat(), "updated_at": r["updated_at"].isoformat()}
+            for r in rows
+        ]  # fmt: skip
 
     async def quality(self, days: int) -> dict[str, Any]:
         since = "updated_at >= now() - make_interval(days => %s)"

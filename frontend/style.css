@@ -91,6 +91,44 @@ header[data-testid="stHeader"] { background: transparent; }
 .reason { display: flex; justify-content: space-between; border-top: 1px solid var(--line-soft); padding: 7px 0; font-size: .88rem; }
 .reason b { font-variant-numeric: tabular-nums; }
 .episode p.said { color: var(--ink); font-style: italic; }
+/* ---- Trackers, lab results, preventive care, your data ---- */
+/* Severe readings: the one place outside the emergency reply that uses red. */
+.alarm-card { border: 1px solid #F4C7C2; border-left: 4px solid var(--alarm); background: var(--alarm-tint);
+  border-radius: 14px; padding: 12px 16px; margin: 4px 0 14px; color: var(--ink); font-size: .9rem; line-height: 1.45; }
+.alarm-card b { display: block; color: var(--alarm); font-size: .98rem; margin-bottom: 2px; }
+.kpi-sub .pill { margin-right: 6px; }
+.legend i.dash { width: 16px; height: 0; border-radius: 0; border-top: 2px dashed var(--line); background: none; }
+.legend i.dash.slate { border-top-color: var(--slate); }
+[data-testid="stTabs"] [data-baseweb="tab-list"] { gap: 4px; }
+[data-testid="stTabs"] button[role="tab"] p { font-size: .92rem; }
+.lab-list { display: flex; flex-direction: column; }
+.lab-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 2px 10px; align-items: baseline;
+  border-top: 1px solid var(--line-soft); padding: 8px 0; font-size: .92rem; color: var(--ink); }
+.lab-row:first-child { border-top: none; }
+.lab-row > span { overflow-wrap: anywhere; }
+.lab-row b { font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.lab-row b small { color: var(--slate); font-weight: 500; font-size: .76rem; }
+.lab-row > small { grid-column: 1 / -1; color: var(--slate); font-size: .74rem; }
+.lab-row .pill { margin: 0; justify-self: end; }
+.entry a { color: var(--ink); text-decoration: none; border-bottom: 1px solid var(--line); }
+.entry a:hover { color: var(--pine); border-bottom-color: var(--pine); }
+.entry.done a { color: var(--slate); }
+[class*="st-key-entry-prev-"] [data-testid="stColumn"]:first-child { flex: 0 0 auto !important; width: auto !important; }
+[class*="st-key-entry-prev-"] [data-testid="stColumn"]:not(:first-child) { flex: 1 1 auto !important; width: auto !important; }
+[class*="st-key-entry-prev-"] [data-testid="stCheckbox"] label { min-height: 0; padding: 0; }
+ul.mhf-list { list-style: none; margin: 4px 0 8px; padding: 0; }
+ul.mhf-list li { border-top: 1px solid var(--line-soft); padding: 7px 0; font-size: .92rem; line-height: 1.4; }
+ul.mhf-list a { color: var(--ink); text-decoration: none; border-bottom: 1px solid var(--line); }
+ul.mhf-list a:hover { color: var(--pine); border-bottom-color: var(--pine); }
+.mhf { display: inline-block; margin: 22px 0 6px; }
+.mhf img { height: 34px; width: auto; display: block; }
+ul.kept { margin: 4px 0 10px 1.1rem; padding: 0; font-size: .86rem; color: var(--slate); line-height: 1.5; }
+ul.kept b { color: var(--ink); font-weight: 600; }
+.st-key-wcard-data-delete { margin-top: 16px; border-top: 3px solid #E9B8B2; }
+.st-key-data-delete button:not(:disabled) { color: var(--alarm); border-color: #E9B8B2; }
+.st-key-data-delete button:not(:disabled):hover { background: var(--alarm-tint); }
+[class*="st-key-wcard-"] + [class*="st-key-wcard-"] { margin-top: 2px; }
+
 @media (max-width: 640px) { .mrow { grid-template-columns: 7rem 1fr 2.4rem; } .mrow small { display: none; } }
 .st-key-regen-btn button { color: var(--slate); padding: 2px 6px; min-height: 0; }
 .st-key-regen-btn button p { font-size: .8rem; }
@@ -224,7 +262,9 @@ header[data-testid="stHeader"] { background: transparent; }
 [class*="st-key-nav-"] button { padding: 7px 10px; border-radius: 9px; color: var(--ink); }
 [class*="st-key-nav-"] button > div { justify-content: flex-start; width: 100%; }
 [class*="st-key-nav-"] button:hover { background: #E8F1EC; color: var(--ink); }
-.st-key-nav-record-on button, .st-key-nav-weight-on button, .st-key-nav-quality-on button { background: #fff; color: var(--pine); font-weight: 600;
+.st-key-nav-record-on button, .st-key-nav-weight-on button, .st-key-nav-quality-on button,
+.st-key-nav-trackers-on button, .st-key-nav-labs-on button, .st-key-nav-preventive-on button,
+.st-key-nav-data-on button { background: #fff; color: var(--pine); font-weight: 600;
   box-shadow: inset 3px 0 0 var(--pine), var(--shadow-sm); }
 .st-key-nudge { margin-top: 6px; background: var(--mist); border: 1px solid var(--line-soft); border-radius: 12px; padding: 0 8px; }
 .st-key-nudge button { min-height: 0; padding-top: 7px; padding-bottom: 7px; }
@@ -279,6 +319,7 @@ header[data-testid="stHeader"] { background: transparent; }
 @media (max-width: 640px) {
   [data-testid="stHorizontalBlock"]:has([class*="st-key-rec-"]) { row-gap: 1rem; }
   .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .kpis.quality { grid-template-columns: minmax(0, 1fr); }
 }
 
 @media (prefers-reduced-motion: reduce) {

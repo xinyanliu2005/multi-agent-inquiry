@@ -19,7 +19,11 @@ from typing import Any
 import httpx
 import streamlit as st
 
+import data_page
+import labs_page
+import preventive_page
 import review
+import trackers_page
 import weight_page
 from common import (
     API_URL,
@@ -544,6 +548,16 @@ def side_label(text: str) -> None:
     st.markdown(f'<div class="side-label">{text}</div>', unsafe_allow_html=True)
 
 
+def nav_item(name: str, label: str, icon: str, view: str, sub: str = "") -> None:
+    """A sidebar link to a page; the open page is lit like the current conversation."""
+    with st.container(key=f"nav-{name}-on" if view == name else f"nav-{name}"):
+        if st.button(label, key=f"open-{name}", icon=icon, type="tertiary", width="stretch"):
+            show_view(name)
+            st.rerun()
+        if sub:
+            st.markdown(f'<div class="nav-sub">{html.escape(sub)}</div>', unsafe_allow_html=True)
+
+
 def side_empty(text: str) -> None:
     st.markdown(f'<div class="empty">{text}</div>', unsafe_allow_html=True)
 
@@ -605,7 +619,8 @@ except (httpx.HTTPError, ValueError):
     st.stop()
 
 view = st.query_params.get("view")
-view = view if view in ("record", "weight", "quality") else "chat"
+VIEWS = ("record", "trackers", "labs", "preventive", "weight", "quality", "data")
+view = view if view in VIEWS else "chat"
 sid = st.session_state.session_id
 if sid and sid not in {s["id"] for s in sessions}:
     sid = st.session_state.session_id = None
@@ -643,53 +658,23 @@ with st.sidebar:
         st.query_params.clear()
         st.rerun()
 
-    side_label("Health record")
+    side_label("Your health")
     if record["count"]:
         noun = "entry" if record["count"] == 1 else "entries"
         when = short_date(record["updated_at"])
         summary = f"{record['count']} {noun}" + (f" · updated {when}" if when else "")
     else:
         summary = "Add allergies, medications and other details your care team should know."
-    with st.container(key="nav-record-on" if view == "record" else "nav-record"):
-        if st.button(
-            "Your health record",
-            key="open-record",
-            icon=":material/clinical_notes:",
-            type="tertiary",
-            width="stretch",
-        ):
-            show_view("record")
-            st.rerun()
-        st.markdown(f'<div class="nav-sub">{html.escape(summary)}</div>', unsafe_allow_html=True)
+    nav_item("record", "Your health record", ":material/clinical_notes:", view, summary)
+    nav_item("trackers", "Health trackers", ":material/monitor_heart:", view)
+    nav_item("labs", "Lab results over time", ":material/labs:", view)
+    nav_item("preventive", "Preventive care", ":material/checklist:", view)
+    nav_item("weight", "Weight and food", ":material/monitor_weight:", view,
+             weight_page.summary(weight))  # fmt: skip
 
     if st.session_state.me.get("is_admin"):
         side_label("Care team")
-        with st.container(key="nav-quality-on" if view == "quality" else "nav-quality"):
-            if st.button(
-                "Answer quality",
-                key="open-quality",
-                icon=":material/insights:",
-                type="tertiary",
-                width="stretch",
-            ):
-                show_view("quality")
-                st.rerun()
-
-    side_label("Weight plan")
-    with st.container(key="nav-weight-on" if view == "weight" else "nav-weight"):
-        if st.button(
-            "Weight and food",
-            key="open-weight",
-            icon=":material/monitor_weight:",
-            type="tertiary",
-            width="stretch",
-        ):
-            show_view("weight")
-            st.rerun()
-        st.markdown(
-            f'<div class="nav-sub">{html.escape(weight_page.summary(weight))}</div>',
-            unsafe_allow_html=True,
-        )
+        nav_item("quality", "Answer quality", ":material/insights:", view)
 
     side_label("Reports")
     if not documents:
@@ -728,9 +713,12 @@ with st.sidebar:
             f"<small>{html.escape(str(st.user.get('email') or ''))}</small></div>",
             unsafe_allow_html=True,
         )
+        nav_item("data", "Download or delete your data", ":material/folder_shared:", view)
         if st.button("Sign out", key="sign-out", icon=":material/logout:", type="tertiary"):
             st.logout()
     else:
+        side_label("Account")
+        nav_item("data", "Download or delete your data", ":material/folder_shared:", view)
         with st.expander("Developer"):
             new_user = st.text_input("User ID (dev auth)", st.session_state.user_id)
             if new_user != st.session_state.user_id:
@@ -747,6 +735,22 @@ if view == "record":
 if view == "weight":
     signage(None, compact=True)
     weight_page.render(weight, record, has_conversation=bool(sid))
+    st.stop()
+if view == "trackers":
+    signage(None, compact=True)
+    trackers_page.render(has_conversation=bool(sid))
+    st.stop()
+if view == "labs":
+    signage(None, compact=True)
+    labs_page.render(bool(sid), documents)
+    st.stop()
+if view == "preventive":
+    signage(None, compact=True)
+    preventive_page.render(bool(sid), record, weight)
+    st.stop()
+if view == "data":
+    signage(None, compact=True)
+    data_page.render(documents, signed_in=AUTH is not None)
     st.stop()
 if view == "quality" and st.session_state.me.get("is_admin"):
     signage(None, compact=True)

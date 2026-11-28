@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import itertools
+import logging
 import uuid
 from collections import defaultdict, deque
 from collections.abc import Callable, Sequence
@@ -20,6 +21,7 @@ from inquiry.db.documents import Document
 from inquiry.graph.builder import build_graph
 from inquiry.graph.state import InquiryState, RunContext
 from inquiry.llm.client import LLMError, ModelTurn, UploadedFile
+from inquiry.observability import QUIET_LOGGERS, RequestIdFilter, configure_logging
 
 T = TypeVar("T", bound=BaseModel)
 _sig = itertools.count(1)
@@ -213,13 +215,13 @@ class FakeDocs:
         return doc if with_content else doc.model_copy(update={"content": None})
 
     async def list_for_user(
-        self, user_id: str, session_id: uuid.UUID | None = None
+        self, user_id: str, session_id: uuid.UUID | None = None, limit: int = 100
     ) -> list[Document]:
         return [
             d
             for d in self.rows.values()
             if d.user_id == user_id and (session_id is None or d.session_id == session_id)
-        ]
+        ][:limit]
 
     async def set_file(
         self, doc_id: uuid.UUID, *, uri: str, name: str, expires_at: datetime | None
@@ -264,6 +266,20 @@ def docs() -> FakeDocs:
 @pytest.fixture
 def graph(fake_llm: FakeLLM, settings: Settings, store: InMemoryStore, docs: FakeDocs):
     return build_graph(fake_llm, settings, docs).compile(checkpointer=InMemorySaver(), store=store)
+
+
+@pytest.fixture
+def app_logging(caplog: pytest.LogCaptureFixture):
+    saved = {n: logging.getLogger(n).level for n in QUIET_LOGGERS}
+    root = logging.getLogger()
+    handlers, level = root.handlers[:], root.level
+    configure_logging(logging.DEBUG)
+    caplog.handler.addFilter(RequestIdFilter())
+    caplog.set_level(logging.DEBUG)
+    yield caplog
+    root.handlers, root.level = handlers, level
+    for name, lvl in saved.items():
+        logging.getLogger(name).setLevel(lvl)
 
 
 def ctx(user: str = "u1", session: str = "s1") -> RunContext:

@@ -54,7 +54,7 @@ class DocumentRepo(Protocol):
         self, user_id: str, doc_id: uuid.UUID, *, with_content: bool = False
     ) -> Document | None: ...
     async def list_for_user(
-        self, user_id: str, session_id: uuid.UUID | None = None
+        self, user_id: str, session_id: uuid.UUID | None = None, limit: int = 100
     ) -> list[Document]: ...
     async def set_file(
         self, doc_id: uuid.UUID, *, uri: str, name: str, expires_at: datetime | None
@@ -104,7 +104,7 @@ class PgDocumentRepo:
         return Document.model_validate(row) if row else None
 
     async def list_for_user(
-        self, user_id: str, session_id: uuid.UUID | None = None
+        self, user_id: str, session_id: uuid.UUID | None = None, limit: int = 100
     ) -> list[Document]:
         sql: LiteralString = f"SELECT {_COLUMNS} FROM documents WHERE user_id = %s"
         params: tuple[Any, ...] = (user_id,)
@@ -113,7 +113,7 @@ class PgDocumentRepo:
             params += (session_id,)
         async with self.pool.connection() as conn:
             rows = await (
-                await conn.execute(sql + " ORDER BY created_at DESC LIMIT 100", params)
+                await conn.execute(sql + " ORDER BY created_at DESC LIMIT %s", (*params, limit))
             ).fetchall()
         return [Document.model_validate(r) for r in rows]
 

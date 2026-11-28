@@ -825,3 +825,155 @@ async def test_summary_for_your_doctor():
             await c.post(f"/api/sessions/{sid}/visit-summary", headers=other)
         ).status_code == 404
         await c.delete(f"/api/sessions/{sid}", headers=hdr)
+
+
+async def test_trackers_labs_and_preventive_api():
+    import httpx as _httpx
+
+    from inquiry import preventive
+    from test_preventive import SAMPLE
+
+    u = user()
+    hdr = {"X-User-Id": u}
+    today = __import__("datetime").date.today().isoformat()
+    preventive.reset_state()
+    preventive.set_http_client(
+        _httpx.AsyncClient(
+            transport=_httpx.MockTransport(lambda r: _httpx.Response(200, json=SAMPLE))
+        )
+    )
+    try:
+        async with running_app(FakeLLM()) as c:
+            # Trackers: classified on the way in, range-filtered, caller-only.
+            r = await c.post(
+                "/api/me/trackers/bp",
+                headers=hdr,
+                json={
+                    "day": today,
+                    "time": "08:05",
+                    "systolic": 184,
+                    "diastolic": 104,
+                    "pulse": 88,
+                },
+            )
+            assert r.status_code == 201, r.text
+            assert r.json()["level"]["tone"] == "urgent"
+            bad = {"day": today, "systolic": 80, "diastolic": 90}
+            assert (await c.post("/api/me/trackers/bp", headers=hdr, json=bad)).status_code == 422
+            r = await c.post(
+                "/api/me/trackers/glucose",
+                headers=hdr,
+                json={"day": today, "mg_dl": 64, "timing": "fasting"},
+            )
+            assert r.json()["level"]["label"] == "Low"
+            await c.post(
+                "/api/me/trackers/symptom",
+                headers=hdr,
+                json={"day": today, "symptom": "Headache", "severity": 7},
+            )
+            rows = (await c.get("/api/me/trackers", headers=hdr)).json()["readings"]
+            assert [x["kind"] for x in rows] == ["bp", "glucose", "symptom"]
+            other = {"X-User-Id": user()}
+            assert (await c.get("/api/me/trackers", headers=other)).json()["readings"] == []
+            rid = rows[2]["id"]
+            assert (await c.delete(f"/api/me/trackers/{rid}", headers=other)).status_code == 404
+            assert (await c.delete(f"/api/me/trackers/{rid}", headers=hdr)).status_code == 204
+
+            # Lab results over time: no reports yet.
+            assert (await c.get("/api/me/labs", headers=hdr)).json() == {"series": []}
+
+            # Preventive care: profile → MyHealthfinder (mocked) → tick an item.
+            assert (await c.get("/api/me/preventive", headers=hdr)).json()[
+                "recommendations"
+            ] is None
+            body = {"age": 44, "sex": "female", "pregnant": False, "sexually_active": False,
+                    "tobacco_use": False}  # fmt: skip
+            got = (await c.put("/api/me/preventive/profile", headers=hdr, json=body)).json()
+            assert got["recommendations"]["items"][0]["title"] == "Blood pressure screening"
+            r = await c.put(
+                "/api/me/preventive/items/533", headers=hdr, json={"done": True, "on": today}
+            )
+            assert r.json()["done"] == {"533": {"on": today, "note": ""}}
+            assert (
+                await c.put("/api/me/preventive/items/x;y", headers=hdr, json={"done": True})
+            ).status_code == 404
+            assert (await c.delete("/api/me/trackers", headers=hdr)).status_code == 204
+            assert (await c.get("/api/me/trackers", headers=hdr)).json()["readings"] == []
+            await c.request("DELETE", "/api/me", headers=hdr, json={"confirm": "DELETE"})
+    finally:
+        preventive.set_http_client(None)
+        preventive.reset_state()
+
+
+async def test_download_and_delete_everything():
+    """Export holds every conversation, document and store namespace; delete removes them
+    all (checkpoints, documents and their uploads, summaries, ratings) and only the caller's."""
+    from pdfgen import CBC_REPORT, make_pdf
+    from test_documents import CBC_EXTRACTION
+
+    u, bystander = user(), user()
+    hdr, other = {"X-User-Id": u}, {"X-User-Id": bystander}
+    llm = FakeLLM()
+    llm.extractions.append(CBC_EXTRACTION)
+    async with running_app(llm) as c:
+        sid = (await c.post("/api/sessions", json={}, headers=hdr)).json()["id"]
+        llm.route("inquiry").reply("inquiry", text_turn("How long has it hurt?"))
+        await chat(c, sid, "My knee hurts", u)
+        await wait_idle(c)
+        await c.post(
+            "/api/me/record", headers=hdr, json={"section": "allergies", "text": "Penicillin"}
+        )
+        await c.post(
+            "/api/me/record", headers=other, json={"section": "allergies", "text": "Latex"}
+        )
+        today = __import__("datetime").date.today().isoformat()
+        await c.post(
+            "/api/me/trackers/bp",
+            headers=hdr,
+            json={"day": today, "systolic": 130, "diastolic": 85},
+        )
+        pdf = make_pdf(CBC_REPORT)
+        doc = (
+            await c.post(
+                "/api/documents", headers=hdr, files={"file": ("cbc.pdf", pdf, "application/pdf")}
+            )
+        ).json()
+        await wait_document(c, doc["id"], hdr)
+        key = (await c.get(f"/api/sessions/{sid}", headers=hdr)).json()["messages"][-1]["key"]
+        await c.post(
+            f"/api/sessions/{sid}/feedback", headers=hdr, json={"key": key, "rating": "up"}
+        )
+
+        r = await c.get(f"/api/documents/{doc['id']}/file", headers=hdr)
+        assert r.status_code == 200 and r.content == pdf
+        assert "attachment" in r.headers["content-disposition"]
+        assert (await c.get(f"/api/documents/{doc['id']}/file", headers=other)).status_code == 404
+
+        r = await c.get("/api/me/export", headers=hdr)
+        assert r.status_code == 200 and "attachment" in r.headers["content-disposition"]
+        data = r.json()
+        assert data["user_id"] == u
+        assert data["conversations"][0]["messages"][0]["text"] == "My knee hurts"
+        assert data["documents"][0]["download"] == f"/api/documents/{doc['id']}/file"
+        assert data["ratings"][0]["rating"] == "up"
+        assert {"profile", "vitals", "reports"} <= set(data["records"])
+        assert data["records"]["profile"][0]["value"]["text"] == "Penicillin"
+        assert "Latex" not in r.text
+
+        assert (await c.request("DELETE", "/api/me", headers=hdr, json={})).status_code == 422
+        r = await c.request("DELETE", "/api/me", headers=hdr, json={"confirm": "DELETE"})
+        assert r.status_code == 200, r.text
+        assert r.json()["conversations"] == 1 and r.json()["documents"] == 1
+        assert llm.deleted == ["files/f1"]
+        assert (await c.get("/api/sessions", headers=hdr)).json() == []
+        assert (await c.get("/api/me/record", headers=hdr)).json()["count"] == 0
+        assert (await c.get("/api/me/trackers", headers=hdr)).json()["readings"] == []
+        empty = (await c.get("/api/me/export", headers=hdr)).json()
+        assert empty["conversations"] == [] and empty["records"] == {} and empty["ratings"] == []
+        assert (await c.get("/api/me/record", headers=other)).json()["count"] == 1
+        snap = await c.app.state.deps.graph.aget_state({"configurable": {"thread_id": sid}})  # type: ignore[attr-defined]
+        assert not snap.values
+        await c.request("DELETE", "/api/me", headers=other, json={"confirm": "DELETE"})
+    with psycopg.connect(DB_URL) as conn:
+        row = conn.execute("SELECT count(*) FROM feedback WHERE user_id = %s", (u,)).fetchone()
+        assert row is not None and row[0] == 0

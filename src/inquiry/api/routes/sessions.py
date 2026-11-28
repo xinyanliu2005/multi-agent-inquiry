@@ -8,7 +8,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel, Field
 
-from inquiry.api.deps import Deps, User
+from inquiry.api.deps import AppDeps, Deps, User
 from inquiry.db.sessions import Session
 from inquiry.documents.pipeline import delete_document_everywhere
 from inquiry.llm.history import render_for_ui, with_keys
@@ -75,16 +75,23 @@ async def patch_session(
     return session
 
 
-@router.delete("/{session_id}", status_code=204)
-async def delete_session(session_id: uuid.UUID, deps: Deps, user: User) -> Response:
-    await owned(deps, user, session_id)
-    # Documents first (their Files API uploads and stored extractions), then checkpoints,
-    # then the row (documents rows cascade). Each step is retry-safe. Phase 5 adds episodes.
-    for doc in await deps.documents.list_for_user(user, session_id):
+async def delete_conversation(deps: AppDeps, user: str, session_id: uuid.UUID) -> int:
+    """Documents first (their Files API uploads and stored extractions), then checkpoints,
+    the summary, and the row (documents and ratings cascade). Each step is retry-safe.
+    Returns how many documents were removed."""
+    docs = await deps.documents.list_for_user(user, session_id)
+    for doc in docs:
         await delete_document_everywhere(doc, user_id=user, store=deps.store, llm=deps.llm)
     await deps.checkpointer.adelete_thread(str(session_id))
     await delete_episode(deps.store, user, str(session_id))
     await deps.sessions.delete(user, session_id)
+    return len(docs)
+
+
+@router.delete("/{session_id}", status_code=204)
+async def delete_session(session_id: uuid.UUID, deps: Deps, user: User) -> Response:
+    await owned(deps, user, session_id)
+    await delete_conversation(deps, user, session_id)
     return Response(status_code=204)
 
 

@@ -1,6 +1,6 @@
 # multi-agent-inquiry
 
-**Multi-Agent Medical Inquiry Assistant**: a LangGraph hub-and-spoke system where a supervisor routes each patient message to one specialist (symptom inquiry, medical knowledge, report interpretation, general service). English by default; Chinese input also works. A deterministic safety layer short-circuits emergencies. It runs on the **Gemini API** (free tier), FastAPI + SSE, PostgreSQL checkpoints and long-term memory, and a Streamlit UI.
+**Multi-Agent Medical Inquiry Assistant**: a LangGraph hub-and-spoke system where a supervisor routes each patient message to one specialist (symptom inquiry, medical knowledge, report interpretation, nutrition coaching, general service). English by default; Chinese input also works. A deterministic safety layer short-circuits emergencies. It runs on the **Gemini API** (free tier), FastAPI + SSE, PostgreSQL checkpoints and long-term memory, and a Streamlit UI.
 
 > Not a medical device. It triages, explains, and refers; it never diagnoses or prescribes.
 > **Use synthetic data only with a free-tier Gemini key**: Google may use free-tier prompts to improve its products.
@@ -35,6 +35,10 @@ Open http://localhost:8501, pick an example prompt or type your own. Things to t
 - **AI Results Guide:** click **+** in the message box, attach a lab report PDF (try the synthetic one: `uv run python -c "import sys; sys.path.insert(0,'tests'); from pdfgen import *; open('sample_cbc.pdf','wb').write(make_pdf(CBC_REPORT))"`), and send. Abnormal values are explained with page numbers.
 - **Weight plan:** open *Weight and food* in the sidebar, set up your plan, log your weight, and describe a meal ("2 eggs and toast with butter"). The AI estimates the calories, the app works out what you burnt and your balance, and **Plan tomorrow** asks the AI Nutrition Coach for meal ideas that fit your target and your allergies.
 - **Memory across conversations:** after a couple of exchanges, a conversation gets an AI title and a short summary. Start a new one and ask "remember my knee problem?"; your health record page lists what's remembered. **Try again** under a reply asks for a fresh answer.
+- **Health trackers:** open *Health trackers*, log a few blood pressure readings (try 184/104 to see the severe-range guidance), blood sugar, or symptoms. Then ask "can you look at my blood pressure this week?": the AI Care Navigator reads them with `get_tracker_log`.
+- **Lab results over time:** attach two lab reports with the same tests (for example two lipid panels); *Lab results over time* charts each test against its reference range, and the AI Results Guide answers "how has my LDL changed?" with `get_lab_history`, citing both reports' pages.
+- **Preventive care:** open *Preventive care*, answer five questions, and get the screenings and vaccines MyHealthfinder (U.S. Department of Health and Human Services) recommends; tick off what you've done. "Which screenings should I get?" in a chat returns the same list with links.
+- **Your data:** *Download or delete your data* (under Account) exports everything as one JSON file, downloads each report's PDF, or deletes it all.
 - **Summary for your doctor:** after a couple of exchanges, click **Summary for your doctor** under the latest reply for a one-page summary to print or save as PDF.
 - **Rate replies:** thumbs under each reply; admins see the results under **Answer quality** in the sidebar.
 - **Emergency:** "My dad's face is drooping and his speech is slurred." Instant emergency guidance, no AI call.
@@ -46,3 +50,4 @@ Tests: `uv run pytest` (no network), `uv run pytest -m integration` (needs the d
 - [CLAUDE.md](CLAUDE.md): project rules, invariants, status, decision log
 - [docs/architecture.md](docs/architecture.md): detailed design
 - [docs/langgraph-walkthrough.md](docs/langgraph-walkthrough.md): LangGraph concepts as used here
+- [docs/context.md](docs/context.md): what each model call sees, field by field (history, memory, caching, tools)

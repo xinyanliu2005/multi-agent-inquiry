@@ -3,6 +3,7 @@
 POST   /api/documents        multipart PDF (+ optional session_id) → 202 {id, status}
 GET    /api/documents        the user's documents
 GET    /api/documents/{id}   status, error, and the extraction once ready
+GET    /api/documents/{id}/file  the original PDF (download)
 DELETE /api/documents/{id}   remove the PDF, its Files API upload and its extraction
 
 Extraction runs in a background task (tracked with chat turns, so shutdown waits for it).
@@ -14,6 +15,7 @@ import asyncio
 import logging
 import uuid
 from typing import Annotated, Any
+from urllib.parse import quote
 
 from fastapi import APIRouter, File, Form, HTTPException, Response, UploadFile
 
@@ -100,6 +102,19 @@ async def get_document(doc_id: uuid.UUID, deps: Deps, user: User) -> dict[str, A
         item = await deps.store.aget(reports_ns(user), str(doc.id))
         extraction = item.value.get("extraction") if item else None
     return public(doc, extraction)
+
+
+@router.get("/{doc_id}/file")
+async def download(doc_id: uuid.UUID, deps: Deps, user: User) -> Response:
+    doc = await deps.documents.get(user, doc_id, with_content=True)
+    if doc is None or doc.content is None:
+        raise HTTPException(404, "document not found")
+    name = quote(doc.filename or "report.pdf")
+    return Response(
+        doc.content,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{name}"},
+    )
 
 
 @router.delete("/{doc_id}", status_code=204)

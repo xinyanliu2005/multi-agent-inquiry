@@ -16,9 +16,23 @@ from fastapi import FastAPI
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.store.postgres.aio import AsyncPostgresStore
 
+from inquiry import preventive as myhealthfinder
 from inquiry.api.auth import OidcVerifier
 from inquiry.api.deps import AppDeps
-from inquiry.api.routes import chat, documents, feedback, health, privacy, record, sessions, weight
+from inquiry.api.routes import (
+    account,
+    chat,
+    documents,
+    feedback,
+    health,
+    labs,
+    preventive,
+    privacy,
+    record,
+    sessions,
+    trackers,
+    weight,
+)
 from inquiry.config import Settings, get_settings
 from inquiry.db.documents import PgDocumentRepo
 from inquiry.db.feedback import PgFeedbackRepo
@@ -94,6 +108,7 @@ def create_app(
             if aclose:
                 await aclose()
             await medlineplus.aclose()
+            await myhealthfinder.aclose()
             await pool.close()
 
     app = FastAPI(title="Multi-Agent Medical Inquiry Assistant", version="0.1.0", lifespan=lifespan)
@@ -105,6 +120,10 @@ def create_app(
     app.include_router(weight.router)
     app.include_router(privacy.router)
     app.include_router(feedback.router)
+    app.include_router(trackers.router)
+    app.include_router(labs.router)
+    app.include_router(preventive.router)
+    app.include_router(account.router)
     app.include_router(documents.router)
     return app
 

@@ -214,10 +214,13 @@ async def test_shared_mode_declares_the_same_tools_to_every_agent(graph, fake_ll
             "handoff",
             "save_patient_info",
             "get_health_record",
+            "get_tracker_log",
             "search_past_conversations",
             "search_medlineplus",
+            "get_preventive_checklist",
             "get_report",
             "ask_report",
+            "get_lab_history",
             "get_nutrition_log",
         ]
     )
@@ -234,6 +237,7 @@ async def test_per_agent_mode_declares_only_own_tools(fake_llm: FakeLLM, setting
     assert [t["name"] for t in call["tools"]] == [
         "handoff",
         "search_medlineplus",
+        "get_preventive_checklist",
         "get_health_record",
         "search_past_conversations",
     ]

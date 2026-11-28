@@ -280,8 +280,9 @@ def changed_sections(
 async def render_patient_context(
     store: BaseStore | None, user_id: str
 ) -> tuple[str | None, dict[str, list[str]]]:
-    """First-turn context: the health record (and, later, past-visit summaries) as a tagged
-    user-turn part, plus what was shown. None if there is nothing to show.
+    """First-turn context: the health record, a summary of the last 14 days of home
+    readings, and the 3 most recent conversation summaries, as one tagged user-turn part,
+    plus what was shown of the record. None if there is nothing to show.
 
     This text goes into the first user Content of a thread, never into a system prompt
     (invariant 2), and is wrapped in tags so the model treats it as data.
@@ -289,6 +290,7 @@ async def render_patient_context(
     if store is None:
         return None, {}
     from inquiry.memory.episodes import recent_episodes, render_episodes  # (import cycle)
+    from inquiry.vitals import recent_summary
 
     entries = await list_entries(store, user_id)
     from inquiry.memory.episodes import memory_enabled  # (import cycle)
@@ -305,6 +307,12 @@ async def render_patient_context(
             "conversation; not verified by a clinician). Use it to personalize, confirm "
             "details when they matter, and call get_health_record for the latest version.\n"
             + record
+        )
+    readings = await recent_summary(store, user_id, days=14)
+    if readings:
+        blocks.append(
+            "Home readings the patient logged (ranges classified by the app; "
+            "get_tracker_log has every reading):\n" + readings
         )
     if episodes:
         blocks.append(
