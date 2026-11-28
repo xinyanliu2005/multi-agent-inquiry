@@ -8,8 +8,10 @@ from typing import Annotated, Any
 
 from fastapi import Depends, Header, HTTPException, Request
 
+from inquiry.api.auth import AuthError, OidcVerifier, user_id_for
 from inquiry.config import Settings
 from inquiry.db.documents import DocumentRepo
+from inquiry.db.feedback import FeedbackRepo
 from inquiry.db.ratelimit import Limit, RateLimiter
 from inquiry.db.sessions import SessionRepo
 
@@ -28,6 +30,8 @@ class AppDeps:
     llm: Any
     runs: set[Any]  # background turn tasks (kept referenced until done)
     limiter: RateLimiter | None = None
+    verifier: OidcVerifier | None = None  # set when AUTH_MODE=oidc
+    feedback: FeedbackRepo | None = None
 
 
 def get_deps(request: Request) -> AppDeps:
@@ -37,16 +41,70 @@ def get_deps(request: Request) -> AppDeps:
 Deps = Annotated[AppDeps, Depends(get_deps)]
 
 
-async def current_user(deps: Deps, x_user_id: Annotated[str | None, Header()] = None) -> str:
-    """DEV ONLY: trusts the X-User-Id header. Phase 6 replaces this with JWT validation.
-    user_id reaches the graph only through RunContext (invariant 7)."""
+@dataclass(frozen=True)
+class Identity:
+    user_id: str
+    email: str | None = None  # oidc only, from the verified ID token
+    email_verified: bool = False
+
+
+async def _identify(deps: AppDeps, x_user_id: str | None, authorization: str | None) -> Identity:
+    if deps.settings.auth_mode == "oidc":
+        if deps.verifier is None:  # misconfiguration: fail closed
+            raise HTTPException(503, "sign-in is not configured")
+        scheme, _, token = (authorization or "").partition(" ")
+        if scheme.lower() != "bearer" or not token:
+            raise HTTPException(401, "Please sign in.", headers={"WWW-Authenticate": "Bearer"})
+        try:
+            claims = await deps.verifier.claims(token.strip())
+        except AuthError:
+            raise HTTPException(
+                401,
+                "Your sign-in has expired. Please sign in again.",
+                headers={"WWW-Authenticate": 'Bearer error="invalid_token"'},
+            ) from None
+        email = claims.get("email")
+        return Identity(
+            user_id=user_id_for(claims["iss"], claims["sub"]),
+            email=email.lower() if isinstance(email, str) else None,
+            email_verified=claims.get("email_verified") is True,
+        )
     user = x_user_id or deps.settings.dev_default_user
     if not _USER_ID.match(user):
         raise HTTPException(400, "invalid X-User-Id")
-    return user
+    return Identity(user_id=user)
+
+
+async def current_user(
+    deps: Deps,
+    x_user_id: Annotated[str | None, Header()] = None,
+    authorization: Annotated[str | None, Header()] = None,
+) -> str:
+    """The caller's user id. AUTH_MODE=oidc: from a verified Bearer ID token (see
+    api/auth.py); the X-User-Id header is ignored. AUTH_MODE=dev: the X-User-Id header.
+    user_id reaches the graph only through RunContext (invariant 7)."""
+    return (await _identify(deps, x_user_id, authorization)).user_id
+
+
+async def current_identity(
+    deps: Deps,
+    x_user_id: Annotated[str | None, Header()] = None,
+    authorization: Annotated[str | None, Header()] = None,
+) -> Identity:
+    return await _identify(deps, x_user_id, authorization)
+
+
+def is_admin(settings: Settings, who: Identity) -> bool:
+    """Admins see the cross-patient answer-quality page. oidc: a verified email listed in
+    ADMIN_EMAILS. dev: a user id listed in ADMIN_USERS."""
+    if settings.auth_mode == "oidc":
+        allowed = {e.strip().lower() for e in settings.admin_emails.split(",") if e.strip()}
+        return bool(who.email and who.email_verified and who.email in allowed)
+    return who.user_id in {u.strip() for u in settings.admin_users.split(",") if u.strip()}
 
 
 User = Annotated[str, Depends(current_user)]
+Who = Annotated[Identity, Depends(current_identity)]
 
 
 def _limits(settings: Settings, group: str) -> list[Limit]:

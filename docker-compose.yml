@@ -1,6 +1,7 @@
 services:
   db:
     image: pgvector/pgvector:pg17
+    restart: unless-stopped  # comes back whenever Docker starts (until you stop it yourself)
     environment:
       POSTGRES_USER: inquiry
       POSTGRES_PASSWORD: inquiry

@@ -19,6 +19,7 @@ from typing import Any
 import httpx
 import streamlit as st
 
+import review
 import weight_page
 from common import (
     API_URL,
@@ -517,6 +518,28 @@ def past_conversations() -> None:
             )
 
 
+def login_settings() -> dict[str, Any] | None:
+    """Streamlit's [auth] section (Auth0) when sign-in is configured; None in dev mode."""
+    try:
+        section = st.secrets.get("auth")
+    except Exception:  # no secrets.toml at all
+        return None
+    return dict(section) if section else None
+
+
+def sign_in_page() -> None:
+    signage(None, compact=False)
+    st.markdown(
+        '<div class="welcome"><h2>Sign in to your AI care team</h2>'
+        "<p>Your conversations, health record, reports and weight plan are private to your "
+        "account. Sign-in is handled by Auth0, so this app never sees your password.</p>"
+        "</div>",
+        unsafe_allow_html=True,
+    )
+    if st.button("Sign in", type="primary", icon=":material/login:", key="sign-in"):
+        st.login()
+
+
 def side_label(text: str) -> None:
     st.markdown(f'<div class="side-label">{text}</div>', unsafe_allow_html=True)
 
@@ -531,8 +554,47 @@ st.markdown(f"<style>{CSS}</style>", unsafe_allow_html=True)
 st.session_state.setdefault("user_id", DEV_DEFAULT_USER)
 st.session_state.setdefault("session_id", st.query_params.get("c"))
 
+AUTH = login_settings()
+if AUTH is not None:
+    if str(AUTH.get("client_secret", "")).startswith("PASTE"):
+        signage(None, compact=False)
+        st.warning(
+            "Sign-in is almost set up. Paste the Client Secret from your Auth0 application "
+            "into `.streamlit/secrets.toml`, then restart Streamlit."
+        )
+        st.stop()
+    if not st.user.is_logged_in:
+        sign_in_page()
+        st.stop()
+    st.session_state.id_token = st.user.tokens["id"]
+
 try:
-    sessions = api("GET", "/api/sessions").json()
+    if "api_auth_mode" not in st.session_state:
+        st.session_state.api_auth_mode = api("GET", "/healthz").json().get("auth_mode", "dev")
+    if (AUTH is not None) != (st.session_state.api_auth_mode == "oidc"):
+        signage(None, compact=False)
+        st.error(
+            "The sign-in settings don't match: "
+            + (
+                "this app signs patients in, but the API isn't checking sign-ins. Set "
+                "`AUTH_MODE=oidc` (with `OIDC_ISSUER` and `OIDC_CLIENT_ID`) and restart the API."
+                if AUTH is not None
+                else "the API requires sign-in, but this app has no Auth0 settings in "
+                "`.streamlit/secrets.toml`."
+            )
+        )
+        st.session_state.pop("api_auth_mode", None)
+        st.stop()
+    first = api("GET", "/api/sessions")
+    if first.status_code == 401:  # the ID token expired
+        signage(None, compact=False)
+        st.info("Your sign-in has expired. Please sign in again.")
+        if st.button("Sign in again", type="primary", icon=":material/login:"):
+            st.logout()
+        st.stop()
+    sessions = first.json()
+    if "me" not in st.session_state:
+        st.session_state.me = api("GET", "/api/me").json()
     record = api("GET", "/api/me/record").json()
     documents = api("GET", "/api/documents").json()
     weight = weight_page.fetch()
@@ -543,7 +605,7 @@ except (httpx.HTTPError, ValueError):
     st.stop()
 
 view = st.query_params.get("view")
-view = view if view in ("record", "weight") else "chat"
+view = view if view in ("record", "weight", "quality") else "chat"
 sid = st.session_state.session_id
 if sid and sid not in {s["id"] for s in sessions}:
     sid = st.session_state.session_id = None
@@ -600,6 +662,19 @@ with st.sidebar:
             st.rerun()
         st.markdown(f'<div class="nav-sub">{html.escape(summary)}</div>', unsafe_allow_html=True)
 
+    if st.session_state.me.get("is_admin"):
+        side_label("Care team")
+        with st.container(key="nav-quality-on" if view == "quality" else "nav-quality"):
+            if st.button(
+                "Answer quality",
+                key="open-quality",
+                icon=":material/insights:",
+                type="tertiary",
+                width="stretch",
+            ):
+                show_view("quality")
+                st.rerun()
+
     side_label("Weight plan")
     with st.container(key="nav-weight-on" if view == "weight" else "nav-weight"):
         if st.button(
@@ -646,14 +721,24 @@ with st.sidebar:
                 api("DELETE", f"/api/documents/{d['id']}")
                 st.rerun()
 
-    with st.expander("Developer"):
-        new_user = st.text_input("User ID (dev auth)", st.session_state.user_id)
-        if new_user != st.session_state.user_id:
-            st.session_state.user_id = new_user
-            st.session_state.session_id = None
-            st.query_params.clear()
-            st.rerun()
-        st.caption(f"API: {API_URL}")
+    if AUTH is not None:
+        account = st.user.get("name") or st.user.get("email") or "Signed in"
+        st.markdown(
+            f'<div class="side-label">Account</div><div class="account">{html.escape(str(account))}'
+            f"<small>{html.escape(str(st.user.get('email') or ''))}</small></div>",
+            unsafe_allow_html=True,
+        )
+        if st.button("Sign out", key="sign-out", icon=":material/logout:", type="tertiary"):
+            st.logout()
+    else:
+        with st.expander("Developer"):
+            new_user = st.text_input("User ID (dev auth)", st.session_state.user_id)
+            if new_user != st.session_state.user_id:
+                st.session_state.user_id = new_user
+                st.session_state.session_id = None
+                st.query_params.clear()
+                st.rerun()
+            st.caption(f"API: {API_URL}")
 
 if view == "record":
     signage(None, compact=True)
@@ -663,8 +748,16 @@ if view == "weight":
     signage(None, compact=True)
     weight_page.render(weight, record, has_conversation=bool(sid))
     st.stop()
+if view == "quality" and st.session_state.me.get("is_admin"):
+    signage(None, compact=True)
+    if st.button("Back", icon=":material/arrow_back:", type="tertiary", key="back"):
+        show_chat()
+        st.rerun()
+    review.quality_page({k: r.name for k, r in ROLES.items()})
+    st.stop()
 
 signage(current["last_agent"] if current else None, compact=bool(sid))
+flash()
 
 pending: list[dict[str, Any]] = []
 if sid:
@@ -675,23 +768,17 @@ if sid:
     last_user = max((i for i, m in enumerate(msgs) if m["role"] == "user"), default=-1)
     for i, m in enumerate(msgs[: last_user + 1] if regen else msgs):
         message(i, m)
+        if m.get("key") and m.get("agent") != "emergency" and m.get("kind") != "fallback":
+            review.rate_reply(sid, m)
     if regen:  # the old reply is hidden while the new one streams in its place
         stream_reply(sse(f"/api/sessions/{sid}/regenerate", {}))
         st.rerun()
-    if (
-        msgs
-        and msgs[-1]["role"] == "assistant"
-        and not pending
-        and st.button(
-            "Try again",
-            key="regen-btn",
-            icon=":material/refresh:",
-            type="tertiary",
-            help="Answer my last message again",
-        )
-    ):
-        st.session_state.regen = True
-        st.rerun()
+    if msgs and msgs[-1]["role"] == "assistant" and not pending:
+        if review.reply_actions(sid):
+            st.session_state.regen = True
+            st.session_state.get("visit", {}).pop(sid, None)
+            st.rerun()
+        review.visit_summary_card(sid)
 else:
     welcome()
     if not record["count"]:

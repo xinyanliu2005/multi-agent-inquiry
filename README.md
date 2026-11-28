@@ -24,6 +24,8 @@ Or run everything in containers (API, UI, Postgres; reads `.env` if present):
 docker compose --profile app up -d --build       # UI http://localhost:8501, API http://localhost:8000
 ```
 
+**Sign-in (Auth0).** Out of the box the app runs in dev mode (`AUTH_MODE=dev`, a "Developer" user switcher). To require real sign-in: create a Regular Web Application in Auth0 with `http://localhost:8501/oauth2callback` as an allowed callback URL and `http://localhost:8501` as an allowed logout URL, copy `.streamlit/secrets.toml.example` to `.streamlit/secrets.toml` and fill it in, then set `AUTH_MODE=oidc`, `OIDC_ISSUER`, and `OIDC_CLIENT_ID` in `.env` and restart both servers.
+
 Open http://localhost:8501, pick an example prompt or type your own. Things to try:
 
 - **AI Care Navigator:** "I've had a headache and a mild fever for two days." It asks follow-up questions and tells you where to get care.
@@ -33,6 +35,8 @@ Open http://localhost:8501, pick an example prompt or type your own. Things to t
 - **AI Results Guide:** click **+** in the message box, attach a lab report PDF (try the synthetic one: `uv run python -c "import sys; sys.path.insert(0,'tests'); from pdfgen import *; open('sample_cbc.pdf','wb').write(make_pdf(CBC_REPORT))"`), and send. Abnormal values are explained with page numbers.
 - **Weight plan:** open *Weight and food* in the sidebar, set up your plan, log your weight, and describe a meal ("2 eggs and toast with butter"). The AI estimates the calories, the app works out what you burnt and your balance, and **Plan tomorrow** asks the AI Nutrition Coach for meal ideas that fit your target and your allergies.
 - **Memory across conversations:** after a couple of exchanges, a conversation gets an AI title and a short summary. Start a new one and ask "remember my knee problem?"; your health record page lists what's remembered. **Try again** under a reply asks for a fresh answer.
+- **Summary for your doctor:** after a couple of exchanges, click **Summary for your doctor** under the latest reply for a one-page summary to print or save as PDF.
+- **Rate replies:** thumbs under each reply; admins see the results under **Answer quality** in the sidebar.
 - **Emergency:** "My dad's face is drooping and his speech is slurred." Instant emergency guidance, no AI call.
 
 Tests: `uv run pytest` (no network), `uv run pytest -m integration` (needs the db), `uv run pytest -m live` (real Gemini API). Evals: `uv run python evals/run_routing.py`, `uv run python evals/run_extraction.py`.

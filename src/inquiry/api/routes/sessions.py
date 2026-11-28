@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 from inquiry.api.deps import Deps, User
 from inquiry.db.sessions import Session
 from inquiry.documents.pipeline import delete_document_everywhere
-from inquiry.llm.history import render_for_ui
+from inquiry.llm.history import render_for_ui, with_keys
 from inquiry.memory.episodes import delete_episode
 
 router = APIRouter(prefix="/api/sessions", tags=["sessions"])
@@ -53,9 +53,14 @@ async def get_session(session_id: uuid.UUID, deps: Deps, user: User) -> dict[str
     session = await owned(deps, user, session_id)
     snapshot = await deps.graph.aget_state(thread(session_id))
     values = snapshot.values or {}
+    messages = with_keys(render_for_ui(values.get("messages", []), values.get("message_meta", [])))
+    ratings = await deps.feedback.for_session(user, session_id) if deps.feedback else {}
+    for m in messages:
+        if m.get("key") in ratings:
+            m["rating"] = "up" if ratings[m["key"]] > 0 else "down"
     return {
         "session": session.model_dump(mode="json"),
-        "messages": render_for_ui(values.get("messages", []), values.get("message_meta", [])),
+        "messages": messages,
         "pending_interrupts": [i.value for i in snapshot.interrupts],
     }
 

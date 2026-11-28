@@ -16,14 +16,21 @@ EMERGENCY_NUMBER = os.environ.get("EMERGENCY_NUMBER", "911")
 DEV_DEFAULT_USER = os.environ.get("DEV_DEFAULT_USER", "dev-user")  # until real auth (Phase 6)
 
 
+def auth_headers() -> dict[str, str]:
+    """Signed in (Auth0): the ID token as a Bearer token. Otherwise the dev header."""
+    if token := st.session_state.get("id_token"):
+        return {"Authorization": f"Bearer {token}"}
+    return {"X-User-Id": st.session_state.user_id}
+
+
 def api(method: str, path: str, **kw: Any) -> httpx.Response:
-    headers = {"X-User-Id": st.session_state.user_id}
+    headers = auth_headers()
     timeout = kw.pop("timeout", 30)
     return httpx.request(method, f"{API_URL}{path}", headers=headers, timeout=timeout, **kw)
 
 
 def sse(path: str, body: dict[str, Any]) -> Iterator[tuple[str, dict[str, Any]]]:
-    headers = {"X-User-Id": st.session_state.user_id}
+    headers = auth_headers()
     timeout = httpx.Timeout(180, connect=10)
     with httpx.stream("POST", f"{API_URL}{path}", json=body, headers=headers, timeout=timeout) as r:
         if r.status_code != 200:

@@ -16,10 +16,12 @@ from fastapi import FastAPI
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.store.postgres.aio import AsyncPostgresStore
 
+from inquiry.api.auth import OidcVerifier
 from inquiry.api.deps import AppDeps
-from inquiry.api.routes import chat, documents, health, privacy, record, sessions, weight
+from inquiry.api.routes import chat, documents, feedback, health, privacy, record, sessions, weight
 from inquiry.config import Settings, get_settings
 from inquiry.db.documents import PgDocumentRepo
+from inquiry.db.feedback import PgFeedbackRepo
 from inquiry.db.pool import create_pool
 from inquiry.db.ratelimit import PgRateLimiter
 from inquiry.db.sessions import PgSessionRepo
@@ -34,7 +36,11 @@ log = logging.getLogger(__name__)
 SHUTDOWN_GRACE_S = 30.0
 
 
-def create_app(settings: Settings | None = None, llm: LLMClient | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    llm: LLMClient | None = None,
+    verifier: OidcVerifier | None = None,
+) -> FastAPI:
     s = settings or get_settings()
 
     @asynccontextmanager
@@ -69,6 +75,13 @@ def create_app(settings: Settings | None = None, llm: LLMClient | None = None) -
             llm=client,
             runs=runs,
             limiter=PgRateLimiter(pool),
+            feedback=PgFeedbackRepo(pool),
+            verifier=verifier
+            or (
+                OidcVerifier(issuer=s.oidc_issuer, audience=s.oidc_client_id)
+                if s.auth_mode == "oidc"
+                else None
+            ),
         )
         if not getattr(client, "configured", True):
             log.warning("GEMINI_API_KEY is not set: chat turns will return a config error")
@@ -91,6 +104,7 @@ def create_app(settings: Settings | None = None, llm: LLMClient | None = None) -
     app.include_router(record.router)
     app.include_router(weight.router)
     app.include_router(privacy.router)
+    app.include_router(feedback.router)
     app.include_router(documents.router)
     return app
 

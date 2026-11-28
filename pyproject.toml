@@ -17,15 +17,16 @@ dependencies = [
     "httpx>=0.28.1",
     "pypdf>=7.1.1",
     "python-multipart>=0.0.34",  # FastAPI form/file parsing (document uploads)
+    "pyjwt[crypto]>=2.15.1",  # verify Auth0 (OIDC) ID tokens
 ]
 
 [project.optional-dependencies]
-ui = ["streamlit>=1.67.0"]
+ui = ["streamlit[auth]>=1.67.0"]
 
 [dependency-groups]
 # What the Streamlit UI needs at runtime (it talks to the API over HTTP and never imports
 # the server package). The Docker `ui` target installs only this group.
-frontend = ["streamlit>=1.67.0", "httpx>=0.28.1"]
+frontend = ["streamlit[auth]>=1.67.0", "httpx>=0.28.1"]
 dev = [
     "pytest>=9.2.0",
     "pytest-asyncio>=1.5.0",

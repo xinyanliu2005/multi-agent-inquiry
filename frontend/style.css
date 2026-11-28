@@ -72,7 +72,26 @@ header[data-testid="stHeader"] { background: transparent; }
 .status { font-size: .78rem; color: var(--slate); display: inline-flex; align-items: center; gap: 6px; }
 .status::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--lamp); }
 
-.st-key-regen-btn { margin-top: -6px; }
+.st-key-regen-btn, .st-key-visit-btn { margin-top: -6px; }
+.st-key-visit-btn button { color: var(--slate); padding: 2px 6px; min-height: 0; }
+.st-key-visit-btn button p { font-size: .8rem; }
+.st-key-visit-btn button:hover { color: var(--pine); background: transparent; }
+/* Thumbs under a reply: quiet until used. */
+[class*="st-key-rate-"] { margin: -8px 0 0 4px; }
+[class*="st-key-rate-"] [data-testid="stFeedback"] button { color: var(--slate); }
+.st-key-visit-summary { border: 1px solid var(--line); border-top: 4px solid var(--pine); border-radius: 16px;
+  padding: 18px 22px; background: #fff; box-shadow: var(--shadow-md); margin-top: 6px; }
+/* Answer quality page */
+.kpis.quality { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.mlist { display: grid; gap: 10px; margin: 6px 0 10px; }
+.mrow { display: grid; grid-template-columns: 9.5rem 1fr 2.6rem 4.6rem; align-items: center; gap: 10px; font-size: .88rem; }
+.mrow .meter { margin-top: 0; }
+.mrow b { text-align: right; font-variant-numeric: tabular-nums; }
+.mrow small { color: var(--slate); font-size: .74rem; }
+.reason { display: flex; justify-content: space-between; border-top: 1px solid var(--line-soft); padding: 7px 0; font-size: .88rem; }
+.reason b { font-variant-numeric: tabular-nums; }
+.episode p.said { color: var(--ink); font-style: italic; }
+@media (max-width: 640px) { .mrow { grid-template-columns: 7rem 1fr 2.4rem; } .mrow small { display: none; } }
 .st-key-regen-btn button { color: var(--slate); padding: 2px 6px; min-height: 0; }
 .st-key-regen-btn button p { font-size: .8rem; }
 .st-key-regen-btn button:hover { color: var(--pine); background: transparent; }
@@ -157,6 +176,10 @@ header[data-testid="stHeader"] { background: transparent; }
 [class*="st-key-forget-"] button { color: var(--slate); padding: 2px; min-height: 0; }
 [class*="st-key-forget-"] button:hover { color: var(--alarm); background: var(--alarm-tint); }
 .empty { font-size: .83rem; color: var(--slate); line-height: 1.5; }
+.account { font-size: .9rem; color: var(--ink); font-weight: 600; line-height: 1.3; margin-bottom: 2px; }
+.account small { display: block; font-weight: 400; color: var(--slate); font-size: .76rem; }
+.st-key-sign-out button { color: var(--slate); padding: 2px 0; min-height: 0; }
+.st-key-sign-out button:hover { color: var(--pine); background: transparent; }
 
 /* ---- Health record ---- */
 .st-key-back button { padding: 2px 0; color: var(--slate); min-height: 0; }
@@ -201,7 +224,7 @@ header[data-testid="stHeader"] { background: transparent; }
 [class*="st-key-nav-"] button { padding: 7px 10px; border-radius: 9px; color: var(--ink); }
 [class*="st-key-nav-"] button > div { justify-content: flex-start; width: 100%; }
 [class*="st-key-nav-"] button:hover { background: #E8F1EC; color: var(--ink); }
-.st-key-nav-record-on button, .st-key-nav-weight-on button { background: #fff; color: var(--pine); font-weight: 600;
+.st-key-nav-record-on button, .st-key-nav-weight-on button, .st-key-nav-quality-on button { background: #fff; color: var(--pine); font-weight: 600;
   box-shadow: inset 3px 0 0 var(--pine), var(--shadow-sm); }
 .st-key-nudge { margin-top: 6px; background: var(--mist); border: 1px solid var(--line-soft); border-radius: 12px; padding: 0 8px; }
 .st-key-nudge button { min-height: 0; padding-top: 7px; padding-bottom: 7px; }

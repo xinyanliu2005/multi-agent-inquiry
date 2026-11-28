@@ -340,6 +340,14 @@ The store's index config embeds only the `search_text` field, which only episode
 
 ---
 
+### 6.2 Reply ratings and the summary for your doctor
+
+**Ratings.** Every AI reply (not emergency guidance or canned error replies) has thumbs; thumbs-down opens optional reasons (wrong, unsafe, hard to understand, didn't answer, other) and a comment. A reply's key is sha256(position, text)[:16] within the conversation's UI view, so a regenerated reply (same position, new text) starts unrated and a repeated canned reply at another position doesn't share a rating. The server looks the key up in the current state and stores the agent and a 600-character excerpt of the reply itself; the browser never supplies the text, and the patient's own messages are never stored with a rating. Rows live in the `feedback` app table (one per user, session, and reply; deleting the session deletes them). The **Answer quality** page (admins only: a verified email in `ADMIN_EMAILS` with Auth0, a user id in `ADMIN_USERS` in dev mode) shows rated replies, helpful share overall and per AI role, reasons, and recent not-helpful replies with comments, as plain text.
+
+**Summary for your doctor.** One click under the latest reply makes a structured side call (`prompts/visit_summary.md`, the main model with the usual fallback chain, thinking `medium`) over the conversation transcript, the health record, and the flagged results of reports attached in that conversation, all as tagged data. The model only organizes what the patient said and what the record and reports contain: no new diagnoses, open questions only ("What could be causing this?"). The server renders it as one escaped, self-contained HTML page (reason for visit, symptom table, history, relevant record, test results, the AI's suggestion labeled as AI guidance, questions), with blank lines for name and date of birth because the app never stores them, and a footer saying it's AI-prepared and not a medical record. The UI previews that exact page in an iframe and offers it as a download to print or save as PDF.
+
+---
+
 ## 7. Tools (工具调用)
 
 | Tool | Kind | Agents | Notes | Status |
@@ -543,6 +551,10 @@ Scale the API by adding containers, not workers: the run lease, rate limits, che
 | DELETE | `/api/me/record` | Remove the whole record | ✓ |
 | GET | `/api/me/episodes` | Summaries of past conversations (read-only; deleting a conversation deletes its summary) | ✓ |
 | GET / PUT | `/api/me/settings` | `{conversation_memory}`; turning it off deletes saved summaries (`summaries_deleted` in the response) | ✓ |
+| POST / DELETE | `/api/sessions/{id}/feedback[/{key}]` | Rate a reply up or down (reason, comment) / remove the rating | ✓ |
+| POST | `/api/sessions/{id}/visit-summary` | Summary for your doctor → `{summary, html}` (counts as a turn) | ✓ |
+| GET | `/api/me` | `{user_id, is_admin}` | ✓ |
+| GET | `/api/admin/quality?days=` | Answer quality across patients (admins only) | ✓ |
 | GET | `/api/me/weight?day=&days=` | Plan, the day with computed totals, latest weight, 7-day change, trend | ✓ |
 | PUT | `/api/me/weight/plan` | Set up or change the plan (safety-checked, §5.5) | ✓ |
 | PUT / DELETE | `/api/me/weight/days/{day}/weight` | Log / remove the day's weight | ✓ |
@@ -552,7 +564,9 @@ Scale the API by adding containers, not workers: the run lease, rate limits, che
 | DELETE | `/api/me/weight` | The plan and the whole log | ✓ |
 | GET | `/healthz` | DB + pool stats + whether the LLM is configured | ✓ |
 
-Auth in the MVP is the dev header `X-User-Id`, mapped to `user_id` and replaced by JWT in Phase 6. `user_id` reaches the graph only through `RunContext`.
+**Authentication (Auth0, OIDC).** The UI signs patients in with Streamlit's `st.login()`, which redirects to Auth0's hosted login page (email and password, sign-up, Google; the app never sees a password) and returns to `/oauth2callback`. With `expose_tokens = "id"`, the UI forwards the patient's ID token as `Authorization: Bearer …` on every API call. With `AUTH_MODE=oidc`, `api/auth.py` verifies it against the issuer's published keys (JWKS, cached for an hour): RS256 only, so an HS256 token signed with a guessed secret or the public key (key confusion) and unsigned tokens are refused; audience must be our client id, issuer our tenant, and the token unexpired (30 s leeway). Failures answer 401 with `WWW-Authenticate`, and the UI offers "Sign in again". The user id is `u-` + sha256(issuer, sub)[:32]: stable per account, opaque (no `auth0|…` or email in store namespaces, URLs, or logs), and separate per issuer if the provider changes. `AUTH_MODE=dev` keeps the `X-User-Id` header for tests and local development; `/healthz` reports the mode, and the UI refuses to run if its sign-in settings don't match the API's. `user_id` reaches the graph only through `RunContext` (invariant 7).
+
+Why ID tokens rather than access tokens: the API is the UI's only backend, and Streamlit exposes the ID token directly. If other clients (a mobile app, partners) appear, register an Auth0 API, request access tokens for its audience (`expose_tokens = "access"`), and verify those instead; the verifier is the same code with a different audience.
 
 ---
 
@@ -615,4 +629,5 @@ Phases and checkboxes are tracked in [CLAUDE.md](../CLAUDE.md#roadmap--status). 
 3. **Tools + memory** ✓: the assistant asks permission to remember an allergy, and a new session knows it; knowledge answers cite MedlinePlus
 4. **Documents** ✓: upload a synthetic lab report and get abnormal values explained with page references
 5. **Records and sessions** ✓: a health record every agent can read; a weight plan with the AI Nutrition Coach; regenerate ("Try again"); AI titles; conversation summaries recalled by recency and by meaning
-6. **Hardening** (under way): rate limits ✓, PHI-safe logging + request ids ✓, Docker image and compose ✓, load test ✓, live evals in CI ✓; next: auth and hosting (open decision 1), tracing beyond request ids; the conversation memory switch ✓
+6. **Hardening** (under way): rate limits ✓, PHI-safe logging + request ids ✓, Docker image and compose ✓, load test ✓, live evals in CI ✓, Auth0 sign-in ✓; next: hosting (open decision 1), tracing beyond request ids; the conversation memory switch ✓
+7. **Patient features** (under way): reply ratings + answer-quality page ✓, summary for your doctor ✓; next: more trackers, lab results over time, download/delete my data, preventive-care checklist

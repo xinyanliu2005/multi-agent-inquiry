@@ -122,7 +122,7 @@ class FakeLLM:
             queue = self.extractions
         elif label.endswith("_estimate"):
             queue = self.estimates
-        elif label in ("title", "episode"):
+        elif label in ("title", "episode", "visit_summary"):
             queue = self.summaries
         else:
             queue = self.routes

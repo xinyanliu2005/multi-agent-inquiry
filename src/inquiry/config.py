@@ -21,6 +21,7 @@ LLMRole = Literal[
     "extraction",
     "estimate",
     "summary",
+    "visit",
 ]
 
 
@@ -43,6 +44,7 @@ class Settings(BaseSettings):
     model_estimate: str | None = "gemini-3.5-flash-lite"
     # Conversation titles and summaries: background calls after a turn, light model.
     model_summary: str | None = "gemini-3.5-flash-lite"
+    model_visit: str | None = None  # doctor summary: the main model (falls back as usual)
     # Semantic search over past-conversation summaries (pgvector). Off without a key.
     memory_search: bool = True
     embedding_model: str = "gemini-embedding-001"
@@ -63,6 +65,7 @@ class Settings(BaseSettings):
     thinking_extraction: ThinkingLevel = "high"
     thinking_estimate: ThinkingLevel = "low"
     thinking_summary: ThinkingLevel = "low"
+    thinking_visit: ThinkingLevel = "medium"  # the doctor summary
 
     # Thinking tokens count toward max_output_tokens on Gemini, so leave headroom.
     llm_max_output_tokens: int = 16384
@@ -101,8 +104,15 @@ class Settings(BaseSettings):
     tool_declarations: Literal["shared", "per_agent"] = "shared"
 
     # --- API --------------------------------------------------------------------------
-    auth_mode: Literal["dev"] = "dev"  # Phase 6 replaces the dev header with JWT
     dev_default_user: str = "dev-user"
+    # Authentication. "dev": trust the X-User-Id header (tests, local dev only).
+    # "oidc": require a Bearer ID token from OIDC_ISSUER (Auth0) for OIDC_CLIENT_ID.
+    auth_mode: Literal["dev", "oidc"] = "dev"
+    oidc_issuer: str = ""  # e.g. https://<tenant>.us.auth0.com/
+    oidc_client_id: str = ""
+    # Who may open the answer-quality page: verified emails (oidc) or user ids (dev).
+    admin_emails: str = ""
+    admin_users: str = "dev-user"
     # Per-user rate limits (0 disables one). A turn costs several model calls on a shared
     # free-tier quota; uploads and meal estimates cost one or more each.
     rate_turns_per_min: int = 10

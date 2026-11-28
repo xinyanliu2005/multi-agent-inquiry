@@ -11,6 +11,7 @@ into `state["messages"]`.
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Sequence
 from typing import Any
 
@@ -89,6 +90,19 @@ def render_for_ui(
                     }
                 )
     return out
+
+
+def message_key(index: int, text: str) -> str:
+    """A reply's stable id within a conversation's UI view. Position + text, so a
+    regenerated reply (same position, new text) gets a new key and no stale rating."""
+    return hashlib.sha256(f"{index}\x00{text}".encode()).hexdigest()[:16]
+
+
+def with_keys(ui: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [
+        {**m, "key": message_key(i, m["text"])} if m["role"] == "assistant" else m
+        for i, m in enumerate(ui)
+    ]
 
 
 def _clip(text: str, n: int) -> str:

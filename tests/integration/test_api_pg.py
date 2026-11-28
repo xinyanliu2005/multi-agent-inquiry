@@ -51,7 +51,8 @@ def make_settings(**kw: Any) -> Settings:
 
 @asynccontextmanager
 async def running_app(llm: FakeLLM, **kw: Any) -> AsyncIterator[httpx.AsyncClient]:
-    app = create_app(make_settings(**kw), llm=llm)
+    verifier = kw.pop("verifier", None)
+    app = create_app(make_settings(**kw), llm=llm, verifier=verifier)
     async with app.router.lifespan_context(app):
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
@@ -717,3 +718,110 @@ async def test_patients_can_turn_conversation_memory_off():
         assert (await c.get("/api/me/episodes", headers=hdr)).json() == []
         first = llm.calls_for("inquiry")[-2]["contents"][0]["parts"][0]["text"]
         assert "Recent conversations" not in first
+
+
+async def test_only_signed_in_patients_get_in_when_auth_is_on():
+    from test_auth import CLIENT, ISSUER, token, verifier
+
+    llm = FakeLLM()
+    opts = {"auth_mode": "oidc", "oidc_issuer": ISSUER, "oidc_client_id": CLIENT}
+    async with running_app(llm, verifier=verifier, **opts) as c:
+        assert (await c.get("/healthz")).json()["auth_mode"] == "oidc"
+        assert (await c.get("/api/sessions")).status_code == 401
+        assert (await c.get("/api/sessions", headers={"X-User-Id": "dev-user"})).status_code == 401
+        me = {"Authorization": f"Bearer {token(sub=f'auth0|{uuid.uuid4().hex}')}"}
+        other = {"Authorization": f"Bearer {token(sub=f'auth0|{uuid.uuid4().hex}')}"}
+        sid = (await c.post("/api/sessions", json={}, headers=me)).json()["id"]
+        assert [s["id"] for s in (await c.get("/api/sessions", headers=me)).json()] == [sid]
+        assert (await c.get(f"/api/sessions/{sid}", headers=other)).status_code == 404
+        owner = (await c.get(f"/api/sessions/{sid}", headers=me)).json()["session"]["user_id"]
+        assert owner.startswith("u-") and "auth0" not in owner  # opaque id
+        await c.delete(f"/api/sessions/{sid}", headers=me)
+
+
+async def test_rating_replies_and_the_quality_page():
+    u, llm = user(), FakeLLM()
+    hdr = {"X-User-Id": u}
+    admin = {"X-User-Id": "dev-user"}  # ADMIN_USERS default in dev mode
+    async with running_app(llm) as c:
+        sid = (await c.post("/api/sessions", json={}, headers=hdr)).json()["id"]
+        llm.route("inquiry").reply("inquiry", text_turn("How long have you had it?"))
+        await chat(c, sid, "my knee hurts", u)
+        await wait_idle(c)
+        reply = (await c.get(f"/api/sessions/{sid}", headers=hdr)).json()["messages"][1]
+        key = reply["key"]
+        assert "rating" not in reply
+
+        r = await c.post(
+            f"/api/sessions/{sid}/feedback", json={"key": key, "rating": "up"}, headers=hdr
+        )
+        assert r.status_code == 200
+        down = {"key": key, "rating": "down", "reason": "unclear", "comment": " too   vague "}
+        await c.post(f"/api/sessions/{sid}/feedback", json=down, headers=hdr)  # change of mind
+        got = (await c.get(f"/api/sessions/{sid}", headers=hdr)).json()["messages"][1]
+        assert got["rating"] == "down"
+        bad = {"key": "0123456789abcdef", "rating": "up"}
+        assert (
+            await c.post(f"/api/sessions/{sid}/feedback", json=bad, headers=hdr)
+        ).status_code == 404
+        other = {"X-User-Id": user()}
+        r = await c.post(
+            f"/api/sessions/{sid}/feedback", json={"key": key, "rating": "up"}, headers=other
+        )
+        assert r.status_code == 404  # not their conversation
+
+        assert (await c.get("/api/me", headers=hdr)).json() == {"user_id": u, "is_admin": False}
+        assert (await c.get("/api/admin/quality", headers=hdr)).status_code == 403
+        q = (await c.get("/api/admin/quality?days=1", headers=admin)).json()
+        mine = [r for r in q["recent_not_helpful"] if r["excerpt"] == "How long have you had it?"]
+        assert mine and mine[0]["reason"] == "unclear" and mine[0]["comment"] == "too vague"
+        assert any(r["agent"] == "inquiry" for r in q["by_agent"]) and q["rated"] >= 1
+
+        assert (
+            await c.delete(f"/api/sessions/{sid}/feedback/{key}", headers=hdr)
+        ).status_code == 204
+        assert (
+            "rating" not in (await c.get(f"/api/sessions/{sid}", headers=hdr)).json()["messages"][1]
+        )
+        await c.delete(f"/api/sessions/{sid}", headers=hdr)
+
+
+async def test_summary_for_your_doctor():
+    u, llm = user(), FakeLLM()
+    hdr = {"X-User-Id": u}
+    async with running_app(llm) as c:
+        sid = (await c.post("/api/sessions", json={}, headers=hdr)).json()["id"]
+        r = await c.post(f"/api/sessions/{sid}/visit-summary", headers=hdr)
+        assert r.status_code == 409  # nothing to summarize yet
+        llm.route("inquiry").reply("inquiry", text_turn("How long?"))
+        await chat(c, sid, "my knee hurts after running", u)
+        await wait_idle(c)
+        llm.summaries.append(
+            {
+                "reason_for_visit": "Knee pain after starting to run",
+                "symptoms": [
+                    {
+                        "symptom": "Knee pain",
+                        "since": "1 week",
+                        "severity": "4/10",
+                        "details": "worse on stairs",
+                    }
+                ],
+                "history": "Began a week ago after starting to run.",
+                "relevant_record": [],
+                "test_results": [],
+                "advice_given": "Primary care within a few days (AI guidance).",
+                "questions_for_doctor": ["Is it safe to keep running?"],
+            }
+        )
+        body = (await c.post(f"/api/sessions/{sid}/visit-summary", headers=hdr)).json()
+        assert body["summary"]["symptoms"][0]["severity"] == "4/10"
+        assert "Knee pain after starting to run" in body["html"]
+        llm.summaries.append(LLMError("unavailable", "503"))
+        r = await c.post(f"/api/sessions/{sid}/visit-summary", headers=hdr)
+        assert r.status_code == 503 and "try again" in r.json()["detail"]
+        other = {"X-User-Id": user()}
+        assert (
+            await c.post(f"/api/sessions/{sid}/visit-summary", headers=other)
+        ).status_code == 404
+        await c.delete(f"/api/sessions/{sid}", headers=hdr)

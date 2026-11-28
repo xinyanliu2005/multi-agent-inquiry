@@ -20,6 +20,7 @@ async def healthz(deps: Deps) -> JSONResponse:
             "status": "ok",
             **db,
             "llm_configured": deps.llm.configured,
+            "auth_mode": deps.settings.auth_mode,
             "active_turns": len(deps.runs),
         }
     )
