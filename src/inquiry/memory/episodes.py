@@ -23,7 +23,7 @@ from pydantic import BaseModel
 from inquiry import prompts
 from inquiry.config import Settings
 from inquiry.llm.client import LLMClient
-from inquiry.memory.long_term import episodes_ns
+from inquiry.memory.long_term import episodes_ns, settings_ns
 
 log = logging.getLogger(__name__)
 
@@ -91,6 +91,35 @@ async def summarize(llm: LLMClient, settings: Settings, ui: Sequence[dict[str, A
         schema=EpisodeOut,
         thinking=settings.thinking_for("summary"),
     )
+
+
+# --- the patient's switch ----------------------------------------------------------------
+
+
+async def memory_enabled(store: BaseStore, user_id: str) -> bool:
+    """Conversation memory (summaries) is on unless the patient turned it off."""
+    item = await store.aget(settings_ns(user_id), "privacy")
+    return bool(item.value.get("conversation_memory", True)) if item else True
+
+
+async def set_memory_enabled(store: BaseStore, user_id: str, enabled: bool) -> int:
+    """Turn conversation memory on or off. Turning it off also deletes every summary
+    already saved (stored-but-unused memory would contradict the choice). Returns how
+    many summaries were deleted."""
+    await store.aput(
+        settings_ns(user_id),
+        "privacy",
+        {"conversation_memory": enabled, "updated_at": datetime.now(UTC).isoformat()},
+        index=False,
+    )
+    if enabled:
+        return 0
+    deleted = 0
+    while items := await store.asearch(episodes_ns(user_id), limit=200):
+        for item in items:
+            await store.adelete(episodes_ns(user_id), item.key)
+            deleted += 1
+    return deleted
 
 
 def needs_summary(message_count: int, existing: dict[str, Any] | None) -> bool:

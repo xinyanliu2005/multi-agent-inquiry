@@ -677,3 +677,43 @@ async def test_rate_limits_answer_429_with_retry_after():
         r = await c.post(f"/api/me/weight/days/{day}/food", json=food, headers=hdr)
         assert r.status_code == 429 and int(r.headers["Retry-After"]) > 120  # daily window
         await c.delete("/api/me/weight", headers=hdr)
+
+
+async def test_patients_can_turn_conversation_memory_off():
+    u, llm = user(), FakeLLM()
+    llm.configured = True
+    hdr = {"X-User-Id": u}
+    async with running_app(llm) as c:
+        assert (await c.get("/api/me/settings", headers=hdr)).json() == {
+            "conversation_memory": True
+        }
+        a = (await c.post("/api/sessions", json={}, headers=hdr)).json()["id"]
+        llm.route("inquiry").route("inquiry")
+        llm.reply("inquiry", text_turn("How long?"), text_turn("Rest it."))
+        llm.summaries.extend([{"title": "Knee pain"}, {"summary": "Knee pain.", "topic": "Knee"}])
+        await chat(c, a, "my knee hurts", u)
+        await wait_quiet(c)
+        await chat(c, a, "a week", u)
+        await wait_quiet(c)
+        assert len((await c.get("/api/me/episodes", headers=hdr)).json()) == 1
+
+        r = await c.put("/api/me/settings", json={"conversation_memory": False}, headers=hdr)
+        assert r.json() == {"conversation_memory": False, "summaries_deleted": 1}
+        assert (await c.get("/api/me/episodes", headers=hdr)).json() == []
+
+        # With memory off: titles still happen, summaries don't (no episode call at all).
+        b = (await c.post("/api/sessions", json={}, headers=hdr)).json()["id"]
+        llm.route("inquiry").route("inquiry")
+        llm.reply("inquiry", text_turn("Since when?"), text_turn("See a doctor."))
+        llm.summaries.append({"title": "Headache"})
+        await chat(c, b, "headache", u)
+        await wait_quiet(c)
+        await chat(c, b, "two days", u)
+        await wait_quiet(c)
+        assert (await c.get(f"/api/sessions/{b}", headers=hdr)).json()["session"][
+            "title"
+        ] == "Headache"
+        assert llm.calls_for("episode") and len(llm.calls_for("episode")) == 1  # only the first
+        assert (await c.get("/api/me/episodes", headers=hdr)).json() == []
+        first = llm.calls_for("inquiry")[-2]["contents"][0]["parts"][0]["text"]
+        assert "Recent conversations" not in first

@@ -329,7 +329,7 @@ Ownership check: every session endpoint verifies `sessions.user_id == auth user`
 
 Later conversations see **summaries**, not transcripts: one or two identifier-free sentences plus a topic, written by the light model from the patient/assistant text (`prompts/episode.md`, transcript in tags). The housekeeping task runs after the run lease is released and is tracked in `runs`, so shutdown waits for it. Emergency-only conversations make no model call.
 
-**Privacy stance.** Unlike health record facts, summaries are kept without a consent prompt. In exchange they carry no identifiers, are listed read-only on the Health record page ("From your past conversations"), are deleted with their conversation (vector included), and are never written for emergency-only conversations. Whether patients should be able to switch this off or forget a single summary is an open decision for the owner (CLAUDE.md, open decision 3); a per-summary Forget must also stop the catch-up step from rewriting it.
+**Privacy stance.** Unlike health record facts, summaries are kept without a consent prompt. In exchange they carry no identifiers, are listed read-only on the Health record page ("From your past conversations"), are deleted with their conversation (vector included), and are never written for emergency-only conversations. Patients can switch it off (the owner's decision, 2026-11-24): **Remember my conversations** on the Health record page (`PUT /api/me/settings {conversation_memory: false}`, stored at `("patients", user_id, "settings")`). Off deletes the saved summaries, stops new ones and the catch-up, keeps them out of first-turn context, and makes the recall tool say memory is off instead of guessing. Titles continue; the health record is unaffected.
 
 Two ways back in:
 
@@ -542,6 +542,7 @@ Scale the API by adding containers, not workers: the run lease, rate limits, che
 | PATCH / DELETE | `/api/me/record/{entry_id}` | Edit `{text}` / remove one entry | ✓ |
 | DELETE | `/api/me/record` | Remove the whole record | ✓ |
 | GET | `/api/me/episodes` | Summaries of past conversations (read-only; deleting a conversation deletes its summary) | ✓ |
+| GET / PUT | `/api/me/settings` | `{conversation_memory}`; turning it off deletes saved summaries (`summaries_deleted` in the response) | ✓ |
 | GET | `/api/me/weight?day=&days=` | Plan, the day with computed totals, latest weight, 7-day change, trend | ✓ |
 | PUT | `/api/me/weight/plan` | Set up or change the plan (safety-checked, §5.5) | ✓ |
 | PUT / DELETE | `/api/me/weight/days/{day}/weight` | Log / remove the day's weight | ✓ |
@@ -614,4 +615,4 @@ Phases and checkboxes are tracked in [CLAUDE.md](../CLAUDE.md#roadmap--status). 
 3. **Tools + memory** ✓: the assistant asks permission to remember an allergy, and a new session knows it; knowledge answers cite MedlinePlus
 4. **Documents** ✓: upload a synthetic lab report and get abnormal values explained with page references
 5. **Records and sessions** ✓: a health record every agent can read; a weight plan with the AI Nutrition Coach; regenerate ("Try again"); AI titles; conversation summaries recalled by recency and by meaning
-6. **Hardening** (under way): rate limits ✓, PHI-safe logging + request ids ✓, Docker image and compose ✓, load test ✓, live evals in CI ✓; next: auth and hosting (open decision 1), tracing beyond request ids, memory controls (open decision 3)
+6. **Hardening** (under way): rate limits ✓, PHI-safe logging + request ids ✓, Docker image and compose ✓, load test ✓, live evals in CI ✓; next: auth and hosting (open decision 1), tracing beyond request ids; the conversation memory switch ✓

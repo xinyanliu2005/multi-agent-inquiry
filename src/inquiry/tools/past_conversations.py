@@ -8,7 +8,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from inquiry.memory.episodes import render_episodes, search_episodes
+from inquiry.memory.episodes import memory_enabled, render_episodes, search_episodes
 from inquiry.tools.base import Tool, ToolContext, ToolResult
 
 
@@ -25,6 +25,11 @@ async def _search(args: Any, ctx: ToolContext) -> ToolResult:
     store = ctx.runtime.store
     if store is None:
         return ToolResult(error="Past conversations are not available right now.")
+    if not await memory_enabled(store, ctx.runtime.context.user_id):
+        return ToolResult(
+            output="The patient has turned off conversation memory, so earlier "
+            "conversations aren't available. Don't guess what was said; ask them."
+        )
     found, how = await search_episodes(
         store, ctx.runtime.context.user_id, args.query, exclude=ctx.runtime.context.session_id
     )

@@ -15,3 +15,6 @@ data/
 *.pdf
 !tests/fixtures/**/*.pdf
 !evals/fixtures/**/*.pdf
+
+# Streamlit login credentials (st.login / OIDC client secret)
+.streamlit/secrets.toml

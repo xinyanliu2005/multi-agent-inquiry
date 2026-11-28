@@ -82,6 +82,10 @@ def episodes_ns(user_id: str) -> tuple[str, ...]:
     return ("patients", user_id, "episodes")
 
 
+def settings_ns(user_id: str) -> tuple[str, ...]:
+    return ("patients", user_id, "settings")
+
+
 class RecordFull(Exception):
     """The patient already has MAX_ENTRIES entries."""
 
@@ -287,7 +291,10 @@ async def render_patient_context(
     from inquiry.memory.episodes import recent_episodes, render_episodes  # (import cycle)
 
     entries = await list_entries(store, user_id)
-    episodes = await recent_episodes(store, user_id, limit=3)
+    from inquiry.memory.episodes import memory_enabled  # (import cycle)
+
+    on = await memory_enabled(store, user_id)
+    episodes = await recent_episodes(store, user_id, limit=3) if on else []
     blocks: list[str] = []
     if entries:
         record = render_record(entries)

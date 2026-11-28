@@ -205,3 +205,41 @@ async def test_the_tool_recalls_other_conversations_only(fake_llm: FakeLLM, sett
     )
     out = state["messages"][2]["parts"][0]["function_response"]["response"]["output"]
     assert "LDL cholesterol 4.2" in out and "Knee pain" not in out.split("\n")[1]
+
+
+# --- the patient's switch -------------------------------------------------------------
+
+
+async def test_turning_memory_off_deletes_summaries_and_hides_them_from_context():
+    from inquiry.memory.episodes import memory_enabled, set_memory_enabled
+
+    store = InMemoryStore()
+    await seed(store)
+    assert await memory_enabled(store, "u1")  # on by default
+    assert await set_memory_enabled(store, "u1", False) == 3
+    assert not await memory_enabled(store, "u1")
+    assert await recent_episodes(store, "u1") == []
+    await add_entry(store, "u1", "allergies", "penicillin", source="patient_entered")
+    text, _ = await render_patient_context(store, "u1")
+    assert text is not None and "Recent conversations" not in text and "penicillin" in text
+    assert await set_memory_enabled(store, "u1", True) == 0
+    assert await memory_enabled(store, "u1")
+
+
+async def test_the_recall_tool_respects_the_switch(fake_llm: FakeLLM, settings):
+    from inquiry.memory.episodes import set_memory_enabled
+
+    store = InMemoryStore()
+    await seed(store)
+    await set_memory_enabled(store, "u1", False)
+    graph = build_graph(fake_llm, settings).compile(checkpointer=InMemorySaver(), store=store)
+    fake_llm.route("inquiry").reply(
+        "inquiry",
+        call_turn("search_past_conversations", {"query": "cholesterol"}),
+        text_turn("I can't see earlier conversations; what was the result?"),
+    )
+    state = await graph.ainvoke(
+        turn_input("what did we say last time?"), cfg("z"), context=ctx(session="z")
+    )
+    out = state["messages"][2]["parts"][0]["function_response"]["response"]["output"]
+    assert "turned off conversation memory" in out

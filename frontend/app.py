@@ -461,13 +461,44 @@ def record_page(record: dict[str, Any], has_conversation: bool) -> None:
 
 
 def past_conversations() -> None:
-    """What the care team recalls from earlier conversations (read-only)."""
-    episodes = api("GET", "/api/me/episodes").json()
+    """What the care team recalls from earlier conversations, and the switch to stop it."""
+    on = api("GET", "/api/me/settings").json().get("conversation_memory", True)
+    episodes = api("GET", "/api/me/episodes").json() if on else []
     with st.container(key="rec-episodes"):
         st.markdown(
             '<div class="rec-title">From your past conversations'
             + (f"<span>{len(episodes)}</span>" if episodes else "")
-            + '</div><div class="rec-none">Short summaries your care team can recall in later '
+            + "</div>",
+            unsafe_allow_html=True,
+        )
+        wanted = st.toggle(
+            "Remember my conversations",
+            value=on,
+            key="memory-toggle",
+            help="When on, short summaries of your conversations help your care team in "
+            "later ones. Turning it off deletes the saved summaries and stops new ones.",
+        )
+        if wanted != on:
+            r = api("PUT", "/api/me/settings", json={"conversation_memory": wanted})
+            if r.status_code < 400:
+                n = r.json().get("summaries_deleted", 0)
+                gone = f"{n} summary" if n == 1 else f"{n} summaries"
+                st.session_state.flash = (
+                    "Conversation memory turned on"
+                    if wanted
+                    else f"Conversation memory turned off; {gone} deleted"
+                )
+                st.rerun()
+            st.error("Couldn't change that setting. Please try again.")
+        if not on:
+            st.markdown(
+                '<div class="rec-none">Off. Your care team won\'t recall earlier conversations, '
+                "and none are summarized. Your health record is still used.</div>",
+                unsafe_allow_html=True,
+            )
+            return
+        st.markdown(
+            '<div class="rec-none">Short summaries your care team can recall in later '
             "conversations. Deleting a conversation also deletes its summary.</div>",
             unsafe_allow_html=True,
         )

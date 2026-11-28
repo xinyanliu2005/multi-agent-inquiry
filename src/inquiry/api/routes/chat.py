@@ -25,7 +25,14 @@ from inquiry.api.streaming import start_turn
 from inquiry.graph.state import RunContext
 from inquiry.llm.client import LLMError
 from inquiry.llm.history import render_for_ui
-from inquiry.memory.episodes import get_episode, make_title, needs_summary, save_episode, summarize
+from inquiry.memory.episodes import (
+    get_episode,
+    make_title,
+    memory_enabled,
+    needs_summary,
+    save_episode,
+    summarize,
+)
 
 log = logging.getLogger(__name__)
 
@@ -164,7 +171,10 @@ async def after_turn(deps: AppDeps, user: str, session_id: uuid.UUID) -> None:
     ended). Light-model calls; a failure only costs the nicety. Emergency-only
     conversations make no model call at all."""
     try:
-        await _housekeep(deps, user, session_id, with_title=True)
+        remember = await memory_enabled(deps.store, user)
+        await _housekeep(deps, user, session_id, with_title=True, summarize_too=remember)
+        if not remember:
+            return  # the patient turned conversation memory off: titles only
         for other in await deps.sessions.list_for_user(user, limit=6):
             if other.id != session_id and await _housekeep(deps, user, other.id):
                 break
@@ -173,7 +183,12 @@ async def after_turn(deps: AppDeps, user: str, session_id: uuid.UUID) -> None:
 
 
 async def _housekeep(
-    deps: AppDeps, user: str, session_id: uuid.UUID, *, with_title: bool = False
+    deps: AppDeps,
+    user: str,
+    session_id: uuid.UUID,
+    *,
+    with_title: bool = False,
+    summarize_too: bool = True,
 ) -> bool:
     """Title (optionally) and summary for one conversation. True if it wrote a summary."""
     values = (await deps.graph.aget_state(thread(session_id))).values or {}
@@ -189,7 +204,9 @@ async def _housekeep(
         new = await make_title(deps.llm, deps.settings, ui)
         if new and await deps.sessions.set_title_if(session_id, expected=title, title=new):
             title = new
-    if not needs_summary(len(ui), await get_episode(deps.store, user, str(session_id))):
+    if not summarize_too or not needs_summary(
+        len(ui), await get_episode(deps.store, user, str(session_id))
+    ):
         return False
     try:
         episode = await summarize(deps.llm, deps.settings, ui)
