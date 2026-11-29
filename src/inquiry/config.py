@@ -72,6 +72,9 @@ class Settings(BaseSettings):
     # Per-request timeout. Overloaded models can hang; we fail fast and use the fallback.
     llm_timeout_s: float = 40.0  # whole non-streaming call
     llm_first_chunk_timeout_s: float = 30.0  # streaming: first chunk must arrive by then
+    # Start the next model alongside a slow one after this long (learned per model after a
+    # few calls: 1.25 x its recent 90th percentile). 0 disables hedging.
+    llm_hedge_after_s: float = Field(default=8.0, ge=0)
     # 1 = no same-model retry: on the free tier an overloaded model mostly times out again,
     # so failures go straight to MODEL_FALLBACK instead.
     llm_retry_attempts: int = 1

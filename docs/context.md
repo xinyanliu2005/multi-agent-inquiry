@@ -259,5 +259,7 @@ What it bounds: a request's size stays near the budget (fixed overhead of about 
 | LangGraph per turn (20-turn thread, real Postgres, scripted model) | 15 → 18 ms (one more super-step for `compose`); checkpoints about 0.9 MB per 20 turns either way |
 | `durability="exit"` instead of the default | about 4× less checkpoint storage, but it breaks "Try again" (forks from a mid-turn checkpoint) and crash recovery mid-turn, so it is not used |
 | Load test, 100 patients × 3 turns, scripted 1.5 s model, pool 5 | 0 errors, p50 2.21 s, about 0.26 s app overhead (unchanged) |
+| First chunk on the free tier (same prompt, both thinking levels) | `gemini-3.8-flash`: 52–280 s queued, or a 503 in 1 s; Flash-Lite: 1.2–2.6 s |
+| A turn whose primary model is queued, before → after hedging | over 30 s (deadline, then fallback) → 9.8 s; the next turn 2.0 s |
 
 The model call, not the graph, is where the time goes: a single Flash answer took 9–34 s on the free tier, and 900–1,900 of its output tokens were thinking. Cutting calls per turn is the lever that matters, and the next one, if latency still hurts, is each agent's `thinking_level`.

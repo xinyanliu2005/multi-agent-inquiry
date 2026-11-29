@@ -11,8 +11,10 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+import statistics
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections import deque
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Literal, Protocol, TypeVar, cast
@@ -70,6 +72,24 @@ OVERLOAD_COOLDOWN_S = 600.0  # move a model to the back of the chain this long a
 STREAM_TOTAL_S = 180.0  # hard cap on one streamed turn
 QUOTA_COOLDOWN_S = 600.0  # ... and this long after a 429
 FALLBACK_BUDGET_S = 75.0  # don't start another model in the chain after this much waiting
+# Hedging: if a model hasn't started answering (first chunk; a whole reply for non-streamed
+# calls) by about its own 90th-percentile time, the next model starts alongside it and the
+# first to answer wins. Measured 2026-11-28 on the free tier: gemini-3.8-flash queued for
+# 52-280 s before its first chunk (thinking was only 150-600 tokens), while Flash-Lite
+# answered in 1.2-2.6 s; waiting out a 30 s first-chunk deadline before falling back was
+# most of a slow turn.
+HEDGE_MIN_SAMPLES = 5  # below this, use the configured default delay
+HEDGE_FLOOR_S = 2.0  # never hedge sooner than this
+HEDGE_P90_FACTOR = 1.25
+HEDGE_WINDOW = 30  # recent start latencies kept per (model, kind)
+SLOW_COOLDOWN_S = 120.0  # a model that lost a race goes to the back of the chain this long
+
+
+class _Superseded(Exception):
+    """Another model answered first; this attempt's result is discarded."""
+
+
+Claim = Callable[[], bool]  # an attempt calls it when it starts answering; False = it lost
 
 
 class _RetryableResult(Exception):
@@ -275,6 +295,7 @@ class GeminiClient:
         first_chunk_timeout_s: float = 30.0,
         retry_attempts: int = 1,
         http_client: httpx.AsyncClient | None = None,
+        hedge_after_s: float = 8.0,
     ) -> None:
         self._api_key = api_key
         # Hard deadlines on top of httpx's per-read timeout: a queued request on an
@@ -297,6 +318,10 @@ class GeminiClient:
         # Circuit breaker: model -> monotonic time until which it goes to the back of the
         # chain (an overloaded model can take 10-40 s just to answer 503).
         self._cooldown_until: dict[str, float] = {}
+        # Hedging: default delay before a backup model starts (0 disables), and recent
+        # start latencies per (model, "stream" | "call") to learn each model's normal.
+        self._hedge_after_s = hedge_after_s
+        self._starts: dict[tuple[str, str], deque[float]] = {}
 
     @classmethod
     def from_settings(cls, settings: Settings) -> GeminiClient:
@@ -308,6 +333,7 @@ class GeminiClient:
             timeout_s=settings.llm_timeout_s,
             first_chunk_timeout_s=settings.llm_first_chunk_timeout_s,
             retry_attempts=settings.llm_retry_attempts,
+            hedge_after_s=settings.llm_hedge_after_s,
         )
 
     @property
@@ -369,9 +395,10 @@ class GeminiClient:
             emitted = True
             on_text(text)
 
-        async def attempt(use_model: str) -> ModelTurn:
+        async def attempt(use_model: str, claim: Claim) -> ModelTurn:
             acc = PartAccumulator()
             finish = "FINISH_REASON_UNSPECIFIED"
+            started = False
             usage: dict[str, Any] = {}
             prompt_blocked = False
             async with asyncio.timeout(self._first_chunk_timeout_s):
@@ -391,6 +418,11 @@ class GeminiClient:
                     usage = chunk.usage_metadata.model_dump(mode="json", exclude_none=True)
                 if not chunk.candidates:
                     continue
+                if not started:
+                    # Only the attempt that starts first may stream text to the patient.
+                    if not claim():
+                        raise _Superseded
+                    started = True
                 cand = chunk.candidates[0]
                 if cand.content and cand.content.parts:
                     for part in cand.content.parts:
@@ -429,7 +461,9 @@ class GeminiClient:
                 raise _RetryableResult(turn, finish)
             return turn
 
-        return await self._with_fallback(label, model, attempt, can_fallback=lambda: not emitted)
+        return await self._with_fallback(
+            label, model, attempt, can_fallback=lambda: not emitted, kind="stream"
+        )
 
     async def generate_json(
         self,
@@ -450,7 +484,7 @@ class GeminiClient:
             max_output_tokens=4096,
         )
 
-        async def attempt(use_model: str) -> T:
+        async def attempt(use_model: str, claim: Claim) -> T:
             async with asyncio.timeout(self._timeout_s):
                 resp = await self._sdk().aio.models.generate_content(
                     model=use_model, contents=_as_sdk(contents), config=config
@@ -459,11 +493,14 @@ class GeminiClient:
             if not text:
                 raise LLMError("bad_output", f"{label}: empty structured response")
             try:
-                return schema.model_validate_json(text)
+                result = schema.model_validate_json(text)
             except ValidationError as e:
                 raise LLMError(
                     "bad_output", f"{label}: schema mismatch: {e.error_count()} errors"
                 ) from e
+            if not claim():
+                raise _Superseded
+            return result
 
         return await self._with_fallback(label, model, attempt)
 
@@ -483,7 +520,7 @@ class GeminiClient:
             automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
         )
 
-        async def attempt(use_model: str) -> str:
+        async def attempt(use_model: str, claim: Claim) -> str:
             async with asyncio.timeout(self._timeout_s):
                 resp = await self._sdk().aio.models.generate_content(
                     model=use_model, contents=_as_sdk(contents), config=config
@@ -499,6 +536,8 @@ class GeminiClient:
             )
             if not text.strip():
                 raise LLMError("bad_output", f"{label}: empty response")
+            if not claim():
+                raise _Superseded
             return text
 
         return await self._with_fallback(label, model, attempt)
@@ -544,60 +583,158 @@ class GeminiClient:
         )
         return ready + cooling
 
+    def hedge_delay(self, model: str, kind: str) -> float:
+        """How long to give `model` to start answering before a backup starts alongside
+        it: 1.25 x its recent 90th-percentile start time once there are enough samples
+        (never under 2 s, so a run of fast replies can't make it trigger-happy), else the
+        configured default; never past the first-chunk deadline."""
+        samples = self._starts.get((model, kind))
+        if samples is not None and len(samples) >= HEDGE_MIN_SAMPLES:
+            p90 = statistics.quantiles(samples, n=10)[-1]
+            base = max(p90 * HEDGE_P90_FACTOR, HEDGE_FLOOR_S)
+        else:
+            base = self._hedge_after_s
+        return min(base, self._first_chunk_timeout_s)
+
+    def _record_start(self, model: str, kind: str, seconds: float) -> None:
+        window = self._starts.setdefault((model, kind), deque(maxlen=HEDGE_WINDOW))
+        window.append(seconds)
+
     async def _with_fallback[R](
         self,
         label: str,
         model: str,
-        attempt: Callable[[str], Awaitable[R]],
+        attempt: Callable[[str, Claim], Coroutine[Any, Any, R]],
         *,
         can_fallback: Callable[[], bool] = lambda: True,
+        kind: str = "call",
     ) -> R:
-        """Try each model in `chain(model)` once. 429 / 5xx / timeouts put the model in
-        cooldown and move on; empty or malformed output moves on without a cooldown;
-        anything else (400, blocked) is final. Stops once text has been streamed
-        (`can_fallback`) or `FALLBACK_BUDGET_S` has passed."""
+        """Answer with the first model in `chain(model)` that works, racing a backup when
+        the current model is slow to start.
+
+        - 429 / 5xx / timeouts put a model in cooldown and move on; empty or malformed
+          output moves on without a cooldown; anything else (400, blocked) is final.
+        - Hedging: if the only running attempt hasn't started answering within
+          `hedge_delay`, the next model starts alongside it. The first to start (its
+          first streamed chunk, or a complete valid reply) claims the turn; the other is
+          cancelled and, if it was the slower one, sent to the back of the chain for
+          `SLOW_COOLDOWN_S`. At most two attempts run at once.
+        - Stops once text has been streamed (`can_fallback`) or `FALLBACK_BUDGET_S` has
+          passed."""
 
         async def go() -> R:
             chain = self.chain(model)
-            started = time.monotonic()
+            began = time.monotonic()
             tried: list[str] = []
-            for i, use in enumerate(chain):
+            running: dict[asyncio.Task[R], tuple[str, float]] = {}
+            winner: list[str] = []
+            failure: BaseException | None = None
+            reason = ""
+
+            def claim(use: str, t0: float) -> bool:
+                if winner:
+                    return winner[0] == use
+                winner.append(use)
+                self._record_start(use, kind, time.monotonic() - t0)
+                for task, (other, _) in running.items():
+                    if other != use:  # lost the race: cancel it and prefer the winner
+                        task.cancel()
+                        self._cooldown_until[other] = max(
+                            self._cooldown_until.get(other, 0),
+                            time.monotonic() + SLOW_COOLDOWN_S,
+                        )
+                        log.info("llm.hedge_won label=%s winner=%s loser=%s", label, use, other)
+                return True
+
+            def launch() -> None:
+                use = chain[len(tried)]
                 tried.append(use)
-                try:
-                    return await attempt(use)
-                except _RetryableResult as e:
-                    failure: BaseException = e
-                    reason = e.reason
-                except LLMError as e:
-                    if e.kind != "bad_output":
-                        raise
-                    failure, reason = e, "bad_output"
-                except (errors.ClientError, errors.ServerError, *_TIMEOUTS, *_TRANSPORT) as e:
-                    if isinstance(e, errors.ClientError) and e.code != 429:
-                        raise
-                    quota = isinstance(e, errors.ClientError)
-                    self._cooldown_until[use] = time.monotonic() + (
-                        QUOTA_COOLDOWN_S if quota else OVERLOAD_COOLDOWN_S
+                t0 = time.monotonic()
+                task = asyncio.create_task(attempt(use, lambda: claim(use, t0)))
+                running[task] = (use, t0)
+
+            launch()
+            try:
+                while True:
+                    hedge_in: float | None = None
+                    if (
+                        self._hedge_after_s > 0
+                        and not winner
+                        and len(running) == 1
+                        and len(tried) < len(chain)
+                        and can_fallback()
+                        and time.monotonic() - began < FALLBACK_BUDGET_S
+                    ):
+                        ((use, t0),) = running.values()
+                        hedge_in = max(0.0, t0 + self.hedge_delay(use, kind) - time.monotonic())
+                    done, _ = await asyncio.wait(
+                        running, timeout=hedge_in, return_when=asyncio.FIRST_COMPLETED
                     )
-                    failure, reason = e, str(getattr(e, "code", None) or type(e).__name__)
-                last = i == len(chain) - 1
-                out_of_time = time.monotonic() - started > FALLBACK_BUDGET_S
-                if last or out_of_time or not can_fallback():
+                    if not done:
+                        ((slow, t0),) = running.values()
+                        log.info(
+                            "llm.hedge label=%s model=%s after=%.1fs -> %s",
+                            label,
+                            slow,
+                            time.monotonic() - t0,
+                            chain[len(tried)],
+                        )
+                        launch()
+                        continue
+                    for task in done:
+                        use, _ = running.pop(task)
+                        if task.cancelled():
+                            continue  # lost the race
+                        exc = task.exception()
+                        if exc is None:
+                            return task.result()
+                        if isinstance(exc, _Superseded):
+                            continue
+                        if isinstance(exc, _RetryableResult):
+                            failure, reason = exc, exc.reason
+                        elif isinstance(exc, LLMError) and exc.kind == "bad_output":
+                            failure, reason = exc, "bad_output"
+                        elif isinstance(
+                            exc, (errors.ClientError, errors.ServerError, *_TIMEOUTS, *_TRANSPORT)
+                        ) and not (isinstance(exc, errors.ClientError) and exc.code != 429):
+                            quota = isinstance(exc, errors.ClientError)
+                            self._cooldown_until[use] = time.monotonic() + (
+                                QUOTA_COOLDOWN_S if quota else OVERLOAD_COOLDOWN_S
+                            )
+                            failure, reason = (
+                                exc,
+                                str(getattr(exc, "code", None) or type(exc).__name__),
+                            )
+                        else:
+                            raise exc  # final: 400, blocked, config, unexpected
+                        if winner and winner[0] == use:
+                            winner.clear()  # the model that started failed before any text
+                    if running:
+                        continue  # the other attempt is still going
+                    assert failure is not None
+                    out_of_time = time.monotonic() - began > FALLBACK_BUDGET_S
+                    if len(tried) == len(chain) or out_of_time or not can_fallback():
+                        log.warning(
+                            "llm.exhausted label=%s tried=%s reason=%s",
+                            label,
+                            ",".join(tried),
+                            reason,
+                        )
+                        if isinstance(failure, _RetryableResult):
+                            return cast(R, failure.result)
+                        failure.add_note(f"tried {' -> '.join(tried)}")
+                        raise failure
                     log.warning(
-                        "llm.exhausted label=%s tried=%s reason=%s", label, ",".join(tried), reason
+                        "llm.fallback label=%s model=%s reason=%s -> %s",
+                        label,
+                        tried[-1],
+                        reason,
+                        chain[len(tried)],
                     )
-                    if isinstance(failure, _RetryableResult):
-                        return cast(R, failure.result)
-                    failure.add_note(f"tried {' -> '.join(tried)}")
-                    raise failure
-                log.warning(
-                    "llm.fallback label=%s model=%s reason=%s -> %s",
-                    label,
-                    use,
-                    reason,
-                    chain[i + 1],
-                )
-            raise AssertionError("unreachable: chain is never empty")
+                    launch()
+            finally:
+                for task in running:
+                    task.cancel()
 
         return await self._mapped(label, go)
 
