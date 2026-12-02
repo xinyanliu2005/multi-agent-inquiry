@@ -33,7 +33,7 @@ async def _drive(
     config: dict[str, Any],
     context: RunContext,
     queue: asyncio.Queue[Any],
-    on_finish: Callable[[str | None], Awaitable[None]],
+    on_finish: Callable[[str | None, int], Awaitable[None]],
 ) -> None:
     agent: str | None = None
     started = time.monotonic()
@@ -63,7 +63,7 @@ async def _drive(
         await queue.put(("error", {"message": "internal error", "type": type(e).__name__}))
     finally:
         try:
-            await on_finish(agent)
+            await on_finish(agent, int((time.monotonic() - started) * 1000))
         except Exception:
             log.exception("on_finish failed session=%s", context.session_id)
         await queue.put(_SENTINEL)
@@ -77,7 +77,7 @@ def start_turn(
     context: RunContext,
     recursion_limit: int,
     runs: set[asyncio.Task[None]],
-    on_finish: Callable[[str | None], Awaitable[None]],
+    on_finish: Callable[[str | None, int], Awaitable[None]],
     checkpoint_id: str | None = None,
 ) -> AsyncGenerator[str]:
     queue: asyncio.Queue[Any] = asyncio.Queue()

@@ -107,14 +107,15 @@ All patient-typed text inside these tags has `<` and `>` replaced with `‹` `�
 |---|---|---|
 | AI Nutrition Coach | `<nutrition_log>`: the 7-day log with every number computed (what `get_nutrition_log` returns) | its forced first `get_nutrition_log` call (mode `ANY` is skipped when `prefetched == agent`) |
 | AI Results Guide, turn with attachments | `<attached_reports>`: the attached documents' extractions (what `get_report` returns) | the `get_report` round trip before explaining |
+| AI Health Librarian, routed by the router | `<medlineplus_results>`: MedlinePlus results for the 1–3 topic words the router chose (`route.search_terms`), retried shorter when a phrase finds nothing, because MedlinePlus requires every word to match | its forced first search; live, 7 of 10 turns answered in one call (4–4.7 s instead of 7–10 s) |
 
-Measured live (2026-11-28): a "Review my day and plan tomorrow" turn went from three model calls (forced log lookup, a record lookup, the answer) to **one**, with a 2,341-token prompt. A handoff into the Coach is not prefetched, because the turn was composed for another agent, so its forced first lookup stays. The Librarian's search can't be prefetched, because the model chooses the English search terms.
+Measured live (2026-11-28): a "Review my day and plan tomorrow" turn went from three model calls (forced log lookup, a record lookup, the answer) to **one**, with a 2,341-token prompt. A handoff into the Coach is not prefetched, because the turn was composed for another agent, so its forced first lookup stays. The Librarian's search used to be impossible to prefetch, because the model chose the English terms; now the router, which already reads the message, names the topic.
 
 ### 3.2 Why a user part and not the system prompt? Putting per-patient data in `system_instruction` would make it differ for every patient and every edit, which defeats implicit caching and breaks invariant 2. As the first part of the first user turn, it becomes part of the thread's stable prefix: written once, cached for every later turn of that conversation.
 
 ## 4. The router sees a different, tiny context
 
-The supervisor (`graph/supervisor.py`) runs deterministic checks first, in this order: red-flag regexes on the staged message → emergency template (no model call at all); attachments → Results Guide; a UI-requested agent (e.g. "Plan tomorrow" → Nutrition Coach); the hop limit → Front Desk; and on a handoff re-entry, the specialist the handoff named (`handoff {reason, to}`), unless it is the agent that just handed off. That saves the router call a handoff used to cost, and the router already assessed this message's risk at hop 0. Only then does it call the LLM router, and that call **does not** receive the thread. It is a fresh one-message request on `gemini-3.5-flash-lite` (its own free-tier quota bucket):
+The supervisor (`graph/supervisor.py`) runs deterministic checks first, in this order: red-flag regexes on the staged message → emergency template (no model call at all); attachments → Results Guide; a UI-requested agent (e.g. "Plan tomorrow" → Nutrition Coach); the hop limit → Front Desk; and on a handoff re-entry, the specialist the handoff named (`handoff {reason, to}`), unless it is the agent that just handed off. That saves the router call a handoff used to cost, and the router already assessed this message's risk at hop 0. A short, calm answer to the active specialist's own question (its last reply ended with "?", the message is ≤ 160 characters with no escalation words) stays with that specialist without a router call. Only then does it call the LLM router, and that call **does not** receive the thread. It is a fresh one-message request on `gemini-3.5-flash-lite` (its own free-tier quota bucket):
 
 ```
 system_instruction = prompts/supervisor.md            (frozen, no safety appendix)
@@ -260,6 +261,9 @@ What it bounds: a request's size stays near the budget (fixed overhead of about 
 | `durability="exit"` instead of the default | about 4× less checkpoint storage, but it breaks "Try again" (forks from a mid-turn checkpoint) and crash recovery mid-turn, so it is not used |
 | Load test, 100 patients × 3 turns, scripted 1.5 s model, pool 5 | 0 errors, p50 2.21 s, about 0.26 s app overhead (unchanged) |
 | First chunk on the free tier (same prompt, both thinking levels) | `gemini-3.8-flash`: 52–280 s queued, or a 503 in 1 s; Flash-Lite: 1.2–2.6 s |
+| Librarian turns, before → after the router-chosen MedlinePlus prefetch | 2–3 model calls, 7–10 s → 1 call in 7 of 10 live turns, 4–4.7 s |
+| A thumbs click in the UI, committed → cached reads + fragment | 10 API reads + 1 write → 1 write |
+| Answer-quality eval on the new default (Flash-Lite, `medium`, 12 scenarios × 2) | 23/24 passed, mean score 4.96, 4.05 s a reply; routing eval 43/44 |
 | A turn whose primary model is queued, before → after hedging | over 30 s (deadline, then fallback) → 9.8 s; the next turn 2.0 s |
 
 The model call, not the graph, is where the time goes: a single Flash answer took 9–34 s on the free tier, and 900–1,900 of its output tokens were thinking. Cutting calls per turn is the lever that matters, and the next one, if latency still hurts, is each agent's `thinking_level`.

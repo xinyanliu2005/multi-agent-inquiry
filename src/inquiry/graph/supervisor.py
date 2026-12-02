@@ -8,6 +8,7 @@ names its target goes there directly (no router call), otherwise the router deci
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any, Literal, cast
 
 from langgraph.runtime import Runtime
@@ -18,7 +19,7 @@ from inquiry import prompts
 from inquiry.config import Settings
 from inquiry.graph.state import InquiryState, RunContext
 from inquiry.llm.client import LLMClient, LLMError
-from inquiry.llm.history import last_user_text, transcript_for_router
+from inquiry.llm.history import last_user_text, model_text, transcript_for_router
 from inquiry.safety import red_flags
 
 log = logging.getLogger(__name__)
@@ -35,6 +36,18 @@ DESTINATIONS: tuple[str, ...] = (
 SPECIALISTS: tuple[str, ...] = ("inquiry", "knowledge", "report", "nutrition", "general")
 NEXT: tuple[str, ...] = (*DESTINATIONS, "compose")
 
+# A short reply to a specialist's own question stays with that specialist, without a
+# router call (the router prompt already says follow-up answers belong to the asker).
+# Red flags still run first; words that suggest things are escalating send it to the
+# router anyway, so its model-based risk check still sees those turns.
+STICKY: tuple[str, ...] = ("inquiry", "knowledge", "report", "nutrition")
+FOLLOW_UP_MAX_CHARS = 160
+ESCALATION = re.compile(
+    r"(?i)\b(worse|worsening|severe|sudden(ly)?|can'?t breathe|faint(ed|ing)?|passed out|"
+    r"unconscious|bleed(ing)?|emergency|911|help|chest|numb|slurred|seizure|suicid\w*)\b"
+    r"|加重|更严重|厉害|突然|晕|出血|急救|喘不|胸|麻木|抽搐|想死|自杀"
+)
+
 ROUTER_PROMPT = prompts.load("supervisor", with_safety=False)
 
 
@@ -42,6 +55,11 @@ class RouteDecision(BaseModel):
     agent: Literal["inquiry", "knowledge", "report", "nutrition", "general"]
     risk_level: Literal["low", "medium", "high", "emergency"]
     reason: str = Field(description="One short sentence")
+    search_terms: str = Field(
+        default="",
+        description="Only when agent is 'knowledge': 1-3 English words naming the health "
+        "topic, for a MedlinePlus search (e.g. 'statins', 'migraine'); otherwise empty.",
+    )
 
 
 def current_text(state: InquiryState) -> str:
@@ -49,6 +67,21 @@ def current_text(state: InquiryState) -> str:
     history on a handoff re-entry."""
     pending = state.get("pending_turn")
     return pending["text"] if pending else last_user_text(state.get("message_meta", []))
+
+
+def follow_up(state: InquiryState) -> str | None:
+    """The specialist whose last reply asked the patient a question, if this message is
+    a short, calm answer to it; else None (the router decides)."""
+    meta, messages = state.get("message_meta", []), state.get("messages", [])
+    if not meta or meta[-1].get("kind") != "model" or meta[-1].get("agent") not in STICKY:
+        return None
+    asked = model_text(messages[-1]).rstrip(" \n*_)")
+    if not asked.endswith(("?", "？")):
+        return None
+    text = current_text(state)
+    if not text.strip() or len(text) > FOLLOW_UP_MAX_CHARS or ESCALATION.search(text):
+        return None
+    return str(meta[-1]["agent"])
 
 
 def router_input(state: InquiryState) -> list[dict[str, Any]]:
@@ -93,6 +126,9 @@ def make_supervisor(llm: LLMClient, settings: Settings):
             requested = state.get("requested_agent")
             if requested in SPECIALISTS:
                 return go(cast(Destination, requested), risk_level="unknown", reason="requested")
+            # 2c. A short answer to the specialist's own question: no router call.
+            if settings.router_skip_follow_ups and (asker := follow_up(state)):
+                return go(cast(Destination, asker), risk_level="unknown", reason="follow_up")
 
         def router_down(reason: str) -> Command[str]:
             """Without a router, a patient mid-conversation (e.g. answering the Care
@@ -139,6 +175,10 @@ def make_supervisor(llm: LLMClient, settings: Settings):
         dest: Destination = decision.agent
         if hops > 0 and dest == state.get("active_agent"):
             dest = "general"  # never bounce straight back to the agent that handed off
-        return go(dest, risk_level=decision.risk_level, reason=decision.reason)
+        route: dict[str, Any] = {"risk_level": decision.risk_level, "reason": decision.reason}
+        terms = " ".join(decision.search_terms.split())[:120]
+        if dest == "knowledge" and terms:
+            route["search_terms"] = terms  # compose runs the search before the Librarian
+        return go(dest, **route)
 
     return supervisor

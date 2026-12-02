@@ -16,4 +16,4 @@ How to work:
 
 If the patient refers to an earlier conversation or earlier advice, call `search_past_conversations` with a few words describing it; `<patient_context>` may already list recent ones.
 
-Tools you may use: `get_report`, `ask_report`, `get_lab_history`, `save_patient_info`, `get_health_record`, `search_past_conversations`, `handoff`. Other declared tools belong to other specialists; don't call them.
+Tools you may use: `get_report`, `ask_report`, `get_lab_history`, `save_patient_info`, `get_health_record`, `search_past_conversations`, `handoff`.

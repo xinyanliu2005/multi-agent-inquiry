@@ -332,9 +332,10 @@ async def test_history_contract_prefix_is_byte_identical_across_turns(settings):
     assert second["contents"][n + 1] == {"role": "user", "parts": [{"text": "两天了"}]}
     assert second["systemInstruction"] == first["systemInstruction"]
     assert second["tools"] == first["tools"]
-    # The router is a separate model with its own frozen prompt.
+    # The router is a separate model with its own frozen prompt. Turn 2 answers the Care
+    # Navigator's own question, so it stays there without a router call.
     routers = rec.bodies(":generateContent")
-    assert len(routers) == 2 and routers[0]["systemInstruction"] == routers[1]["systemInstruction"]
+    assert len(routers) == 1
 
 
 @pytest.mark.parametrize("failure", ["overloaded_503", "timeout"])

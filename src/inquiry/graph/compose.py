@@ -10,8 +10,9 @@ it, so routing can happen first. compose then:
    compaction window moves forward (see `llm/history.render_for_agent`);
 2. **prefetches** the routed agent's data into the same user Content, so its first model
    call can answer instead of spending a round trip on a lookup: the AI Nutrition
-   Coach's 7-day log (it used to be forced to call get_nutrition_log first) and, on a
-   turn with attachments, the Results Guide's report extractions;
+   Coach's 7-day log (it used to be forced to call get_nutrition_log first), on a turn
+   with attachments the Results Guide's report extractions, and for the Health Librarian
+   the MedlinePlus results for the search terms the router chose;
 3. appends ONE user Content (history stays strictly alternating) and goes to the agent.
 
 A handoff re-enters the supervisor with the turn already appended and goes straight to
@@ -34,6 +35,7 @@ from inquiry.graph.state import ContextWindow, InquiryState, PendingTurn, RunCon
 from inquiry.llm.client import LLMClient, LLMError
 from inquiry.llm.history import render_for_ui
 from inquiry.memory.episodes import transcript
+from inquiry.tools.medlineplus import medlineplus_results_part
 from inquiry.tools.nutrition import nutrition_log_part
 from inquiry.tools.reports import attached_reports_part
 
@@ -42,19 +44,38 @@ log = logging.getLogger(__name__)
 COMPACTION_PROMPT = prompts.load("compaction", with_safety=False)
 SUMMARY_CHARS = 3000
 
-Prefetch = Callable[[BaseStore, str, PendingTurn], Awaitable[str | None]]
+Prefetch = Callable[[BaseStore, str, PendingTurn, dict[str, Any]], Awaitable[str | None]]
 
 
-async def _nutrition(store: BaseStore, user: str, turn: PendingTurn) -> str | None:
+async def _nutrition(
+    store: BaseStore, user: str, turn: PendingTurn, route: dict[str, Any]
+) -> str | None:
     return await nutrition_log_part(store, user)
 
 
-async def _report(store: BaseStore, user: str, turn: PendingTurn) -> str | None:
+async def _report(
+    store: BaseStore, user: str, turn: PendingTurn, route: dict[str, Any]
+) -> str | None:
     ids = [a["id"] for a in turn["attachments"]]
     return await attached_reports_part(store, user, ids) if ids else None
 
 
-PREFETCH: dict[str, Prefetch] = {"nutrition": _nutrition, "report": _report}
+async def _knowledge(
+    store: BaseStore, user: str, turn: PendingTurn, route: dict[str, Any]
+) -> str | None:
+    """The router already read the question and chose English search terms; run the
+    MedlinePlus search now so the Librarian's first call can answer and cite. With no
+    terms (a requested route, a checklist question) or no results, nothing is added and
+    the Librarian's forced first search happens as before."""
+    terms = str(route.get("search_terms") or "")
+    return await medlineplus_results_part(terms) if terms else None
+
+
+PREFETCH: dict[str, Prefetch] = {
+    "nutrition": _nutrition,
+    "report": _report,
+    "knowledge": _knowledge,
+}
 
 
 def compaction_start(meta: list[dict[str, Any]], keep: int) -> int | None:
@@ -132,7 +153,7 @@ def make_compose(llm: LLMClient, settings: Settings):
         prefetch = PREFETCH.get(dest)
         if prefetch is not None and store is not None:
             try:
-                extra = await prefetch(store, user, turn)
+                extra = await prefetch(store, user, turn, route)
             except Exception:  # the agent can still look it up with its tool
                 log.exception("prefetch failed agent=%s", dest)
                 extra = None

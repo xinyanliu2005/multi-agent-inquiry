@@ -12,8 +12,10 @@ from inquiry.api.auth import AuthError, OidcVerifier, user_id_for
 from inquiry.config import Settings
 from inquiry.db.documents import DocumentRepo
 from inquiry.db.feedback import FeedbackRepo
+from inquiry.db.model_usage import PgModelUsage
 from inquiry.db.ratelimit import Limit, RateLimiter
 from inquiry.db.sessions import SessionRepo
+from inquiry.db.turn_metrics import PgTurnMetrics
 
 _USER_ID = re.compile(r"^[A-Za-z0-9_.@-]{1,64}$")
 
@@ -32,6 +34,8 @@ class AppDeps:
     limiter: RateLimiter | None = None
     verifier: OidcVerifier | None = None  # set when AUTH_MODE=oidc
     feedback: FeedbackRepo | None = None
+    metrics: PgTurnMetrics | None = None  # per-turn performance (admin view)
+    model_usage: PgModelUsage | None = None  # per-model requests and learned quotas
 
 
 def get_deps(request: Request) -> AppDeps:

@@ -30,7 +30,10 @@ class Settings(BaseSettings):
 
     # --- LLM (Gemini API) -------------------------------------------------------------
     gemini_api_key: SecretStr | None = None
-    model_default: str = "gemini-3.8-flash"
+    # Specialists default to Flash-Lite (2026-11-30): in the answer-quality eval it passed
+    # every scenario but one scenario-design miss at 2-4 s a reply, while gemini-3.8-flash
+    # was queued 52-280 s or 503 on the free tier (unmeasurable). Flash stays in the chain.
+    model_default: str = "gemini-3.5-flash-lite"
     # The router is a cheap classification call. Putting it on Flash-Lite also gives it a
     # separate free-tier quota bucket (limits are per model, per project).
     model_supervisor: str | None = "gemini-3.5-flash-lite"
@@ -39,7 +42,9 @@ class Settings(BaseSettings):
     model_report: str | None = None
     model_nutrition: str | None = None
     model_general: str | None = None
-    model_extraction: str | None = None  # report PDF → structured data
+    # Report PDF → structured data: a background job where quality beats speed, so the
+    # bigger model (hedging moves it to the chain's next model if it's queued).
+    model_extraction: str | None = "gemini-3.8-flash"
     # Meal / exercise → structured estimate: short, frequent calls, so the light model.
     model_estimate: str | None = "gemini-3.5-flash-lite"
     # Conversation titles and summaries: background calls after a turn, light model.
@@ -54,7 +59,7 @@ class Settings(BaseSettings):
     # to the patient yet. Each free-tier model has its own quota and its own outages, so
     # two light models on separate buckets keep turns alive when one is down.
     # Empty string disables the fallback.
-    model_fallback: str = "gemini-3.5-flash-lite,gemini-3.1-flash-lite"
+    model_fallback: str = "gemini-3.1-flash-lite,gemini-3.8-flash"
 
     thinking_supervisor: ThinkingLevel = "low"
     thinking_inquiry: ThinkingLevel = "medium"
@@ -109,6 +114,12 @@ class Settings(BaseSettings):
     # summarized and only the last `context_keep_turns` patient turns are sent verbatim.
     context_compact_tokens: int = Field(default=24000, ge=0)  # 0 = never compact
     context_keep_turns: int = Field(default=4, ge=2)
+    # Prune the checkpoints of conversations inactive this many days to their latest one
+    # (keeps the conversation; "Try again" stops working there). 0 = never prune.
+    checkpoint_prune_days: int = Field(default=30, ge=0)
+    # Keep a short, calm reply to a specialist's question with that specialist, skipping
+    # the router call (red flags still run first; escalation words still go to the router).
+    router_skip_follow_ups: bool = True
 
     # --- API --------------------------------------------------------------------------
     dev_default_user: str = "dev-user"

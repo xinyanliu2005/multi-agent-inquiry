@@ -152,7 +152,9 @@ async def test_router_failure_falls_back_to_general(graph, fake_llm: FakeLLM):
 async def test_router_failure_mid_conversation_stays_with_the_specialist(graph, fake_llm: FakeLLM):
     """Seen live (2026-11-22): the router failed while the patient was answering the Care
     Navigator's questions; the Front Desk got the answer and had to hand it back."""
-    fake_llm.route("inquiry").reply("inquiry", text_turn("How long have you had it?"))
+    # (A reply that doesn't end in a question, so turn 2 isn't a follow-up answer, which
+    # would skip the router entirely.)
+    fake_llm.route("inquiry").reply("inquiry", text_turn("I see. Tell me how long it has lasted."))
     await run(graph, "I cough every day")
     fake_llm.routes.append(LLMError("unavailable", "503"))
     fake_llm.reply("inquiry", text_turn("Thanks. Any fever?"))

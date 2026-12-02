@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field
 from inquiry.api.deps import AppDeps, Deps, User, rate_limited
 from inquiry.api.routes.sessions import owned, thread
 from inquiry.api.streaming import start_turn
+from inquiry.db.turn_metrics import turn_numbers
 from inquiry.graph.state import RunContext
 from inquiry.llm.client import LLMError
 from inquiry.llm.history import render_for_ui
@@ -83,8 +84,12 @@ async def _run(
         crisis_hotline=s.crisis_hotline,
     )
 
-    async def on_finish(agent: str | None) -> None:
+    async def on_finish(agent: str | None, ms: int) -> None:
         await deps.sessions.release_run(session_id, last_agent=agent, title_if_empty=title)
+        if deps.metrics is not None:
+            values = (await deps.graph.aget_state(thread(session_id))).values or {}
+            numbers = turn_numbers(values.get("message_meta", []), deps.settings.fallback_models)
+            await deps.metrics.record(session_id, agent, ms, numbers)
         if getattr(deps.llm, "configured", False):
             task = asyncio.create_task(after_turn(deps, user, session_id))
             deps.runs.add(task)  # shutdown waits for it like a turn

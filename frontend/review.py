@@ -24,24 +24,29 @@ REASONS = {
 # --- rating a reply -------------------------------------------------------------------
 
 
+@st.fragment
 def rate_reply(sid: str, m: dict[str, Any]) -> None:
-    """Thumbs under a reply; thumbs-down asks (optionally) what was wrong."""
+    """Thumbs under a reply; thumbs-down asks (optionally) what was wrong. A fragment:
+    rating reruns only this widget, not the whole conversation page."""
     key = m["key"]
-    current = {"up": 1, "down": 0}.get(m.get("rating", ""))
+    rated = st.session_state.get(f"rated-{key}", m.get("rating"))  # newest wins
+    current = {"up": 1, "down": 0}.get(rated or "")
     with st.container(key=f"rate-{key}"):
         picked = st.feedback("thumbs", key=f"fb-{key}", default=current)
         if picked != current:
             if picked is None:
                 api("DELETE", f"/api/sessions/{sid}/feedback/{key}")
+                st.session_state[f"rated-{key}"] = None
             else:
                 rating = "up" if picked == 1 else "down"
                 api("POST", f"/api/sessions/{sid}/feedback", json={"key": key, "rating": rating})
+                st.session_state[f"rated-{key}"] = rating
                 if rating == "up":
-                    st.session_state.flash = "Thanks for letting us know"
+                    st.toast("Thanks for letting us know", icon=":material/check:")
                 else:
                     st.session_state.why = key
-            st.rerun()
-        if st.session_state.get("why") == key and m.get("rating") == "down":
+            st.rerun(scope="fragment")
+        if st.session_state.get("why") == key and rated == "down":
             with st.form(key=f"why-{key}", border=False):
                 reason = st.pills(
                     "What was wrong? (optional)",
@@ -58,10 +63,10 @@ def rate_reply(sid: str, m: dict[str, Any]) -> None:
             if sent:
                 body = {"key": key, "rating": "down", "reason": reason or "", "comment": comment}
                 api("POST", f"/api/sessions/{sid}/feedback", json=body)
-                st.session_state.flash = "Thanks. This helps us improve the care team."
+                st.toast("Thanks. This helps us improve the care team.", icon=":material/check:")
             if sent or skipped:
                 st.session_state.pop("why", None)
-                st.rerun()
+                st.rerun(scope="fragment")
 
 
 # --- under the latest reply -----------------------------------------------------------
@@ -131,6 +136,61 @@ def plain(text: str, limit: int = 320) -> str:
     return flat if len(flat) <= limit else flat[:limit].rsplit(" ", 1)[0] + "…"
 
 
+def performance_section(days: int, role_names: dict[str, str]) -> None:
+    """Speed and cost per AI role, and each model's quota today (numbers only)."""
+    r = api("GET", "/api/admin/performance", params={"days": days})
+    if r.status_code != 200:
+        return
+    p = r.json()
+    with st.container(key="wcard-perf"):
+        st.markdown(
+            '<div class="rec-title">Speed and cost, by AI role</div>', unsafe_allow_html=True
+        )
+        if not p["by_agent"]:
+            st.markdown(
+                '<div class="rec-none">No turns in this period yet.</div>', unsafe_allow_html=True
+            )
+        else:
+            rows = [
+                {
+                    "AI role": "AI " + (role_names.get(str(a["agent"])) or str(a["agent"]).title()),
+                    "Turns": a["turns"],
+                    "Median (s)": round((a["p50_ms"] or 0) / 1000, 1),
+                    "95th pct (s)": round((a["p95_ms"] or 0) / 1000, 1),
+                    "Model calls": round(a["calls"] or 0, 1),
+                    "Prompt tokens": round(a["prompt_tokens"] or 0),
+                    "Cached": f"{(a['cached_share'] or 0):.0%}",
+                    "Thinking tokens": round(a["thinking_tokens"] or 0),
+                    "Backup model": f"{(a['fallback_share'] or 0):.0%}",
+                }
+                for a in p["by_agent"]
+            ]
+            st.dataframe(rows, hide_index=True, width="stretch")
+        quota = p.get("quota_today") or []
+        if quota:
+            st.markdown(
+                '<div class="rec-title">Model quota today<span class="plain">resets at '
+                "midnight Pacific</span></div>",
+                unsafe_allow_html=True,
+            )
+            st.dataframe(
+                [
+                    {
+                        "Model": q["model"],
+                        "Requests": q["requests"],
+                        "Rate limited": q["rate_limited"],
+                        "Daily limit": q["daily_limit"] or "not hit yet",
+                        "Status": "Used up until " + short_date(q["exhausted_until"])
+                        if q["exhausted_until"]
+                        else "Available",
+                    }
+                    for q in quota
+                ],
+                hide_index=True,
+                width="stretch",
+            )
+
+
 def quality_page(role_names: dict[str, str]) -> None:
     flash()
     st.markdown(
@@ -148,6 +208,7 @@ def quality_page(role_names: dict[str, str]) -> None:
         key="quality-days",
         required=True,
     )
+    performance_section(days or 30, role_names)
     r = api("GET", "/api/admin/quality", params={"days": days or 30})
     if r.status_code != 200:
         st.error(error_detail(r, "Couldn't load ratings."))

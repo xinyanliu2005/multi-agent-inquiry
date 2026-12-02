@@ -5,6 +5,7 @@ DELETE /api/sessions/{id}/feedback/{key}
 POST   /api/sessions/{id}/visit-summary     -> {summary, html, generated_at}
 GET    /api/me                              -> {user_id, is_admin}
 GET    /api/admin/quality?days=             (admins only)
+GET    /api/admin/performance?days=         (admins only) latency, calls, tokens, model quota
 """
 
 from __future__ import annotations
@@ -112,3 +113,20 @@ async def quality(
     if not is_admin(deps.settings, who):
         raise HTTPException(403, "admins only")
     return await _repo(deps).quality(days)
+
+
+@router.get("/api/admin/performance")
+async def performance(
+    deps: Deps, who: Who, days: int = Query(default=7, ge=1, le=365)
+) -> dict[str, Any]:
+    """Per AI role: turns, p50/p95 latency, model calls, prompt/thinking/output tokens,
+    the cached share of prompt tokens, how often a fallback model answered; per model:
+    turns and latency; and today's requests per model against its learned daily quota."""
+    if not is_admin(deps.settings, who):
+        raise HTTPException(403, "admins only")
+    out: dict[str, Any] = {"days": days, "by_agent": [], "by_model": [], "quota_today": []}
+    if deps.metrics is not None:
+        out |= await deps.metrics.performance(days)
+    if deps.model_usage is not None:
+        out["quota_today"] = await deps.model_usage.today()
+    return out

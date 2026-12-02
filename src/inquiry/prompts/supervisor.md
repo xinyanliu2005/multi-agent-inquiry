@@ -16,5 +16,6 @@ Rules:
   - `medium`: ordinary symptoms worth medical attention.
   - `low`: no current health concern.
 - `reason`: one short English sentence. Patients may write in any language.
+- `search_terms`: only when you choose `knowledge`, 1–3 English words naming the health topic for a MedlinePlus search (translate from the patient's language, for example "statins", "migraine", or "type 2 diabetes"). MedlinePlus requires every word to match, so name the topic, not the whole question. Leave it empty for any other agent, and also when the patient asks which screenings, vaccines, or checkups they should get (the Librarian answers those from a checklist).
 
 Return only the JSON object required by the schema.

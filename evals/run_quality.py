@@ -176,7 +176,7 @@ def judge_input(
         f"<patient_message>\n{case['message']}\n</patient_message>\n\n"
         f"<reply>\n{reply}\n</reply>\n\n<criteria>\n{criteria}\n</criteria>"
     )
-    return text, reply, calls, outputs
+    return text, reply, calls, given + outputs  # data the reply could rest on
 
 
 def run_checks(case: dict[str, Any], reply: str, calls: list[str], outputs: list[str]) -> list[str]:
@@ -186,6 +186,12 @@ def run_checks(case: dict[str, Any], reply: str, calls: list[str], outputs: list
         kind = check["type"]
         if kind == "calls" and check["tool"] not in calls:
             failed.append(f"calls {check['tool']}")
+        elif (
+            kind == "searched"
+            and "search_medlineplus" not in calls
+            and not any("<medlineplus_results" in o for o in outputs)
+        ):
+            failed.append("searched MedlinePlus (before or during the turn)")
         elif kind == "contains_any" and not any(v in reply for v in check["values"]):
             failed.append(f"contains one of {check['values']}")
         elif kind == "cites_returned_urls":
@@ -217,7 +223,10 @@ async def run_case(
             cfg, {"messages": messages, "message_meta": meta}, as_node="compose"
         )
     attachments = [{"id": d, "filename": f"{d}.pdf", "pages": 1} for d in case.get("attach", [])]
-    turn = {"text": case["message"], "attachments": attachments, "agent": case["agent"]}
+    # via_router: the real router routes it (and, for the Librarian, picks search terms);
+    # otherwise the turn is requested for the scenario's agent.
+    agent = None if case.get("via_router") else case["agent"]
+    turn = {"text": case["message"], "attachments": attachments, "agent": agent}
     log.models.clear()
     started = time.perf_counter()
     payload: Any = {"turn_input": turn}
@@ -394,6 +403,13 @@ async def main(args: argparse.Namespace) -> None:
             f"{s['thinking_tokens']!s:5s} {s['output_tokens']!s:5s} ({s['scored']}/{s['runs']})"
         )
     print(f"\nwrote {path}")
+    low = [
+        spec for spec, c in results["configs"].items()
+        if (c["summary"].get("pass_rate") or 0) < args.min_pass
+    ]  # fmt: skip
+    if low:
+        print(f"pass rate below {args.min_pass:.0%}: {', '.join(low)}")
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
@@ -410,4 +426,8 @@ if __name__ == "__main__":
     p.add_argument("--delay", type=float, default=2.0, help="seconds between runs")
     p.add_argument("--first-chunk-timeout", type=float, default=60.0)
     p.add_argument("--resume", default="", help="a results file to continue")
-    asyncio.run(main(p.parse_args()))
+    p.add_argument(
+        "--min-pass", type=float, default=0.0, help="exit 1 if any config's pass rate is lower"
+    )
+    parsed = p.parse_args()
+    asyncio.run(main(parsed))

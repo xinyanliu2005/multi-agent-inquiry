@@ -22,4 +22,4 @@ Guidelines:
 
 If the patient refers to an earlier conversation or earlier advice, call `search_past_conversations` with a few words describing it; `<patient_context>` may already list recent ones.
 
-Tools you may use: `get_health_record`, `get_preventive_checklist`, `search_past_conversations`, `handoff`. Other declared tools belong to other specialists; don't call them.
+Tools you may use: `get_health_record`, `get_preventive_checklist`, `search_past_conversations`, `handoff`.

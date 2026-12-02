@@ -188,7 +188,12 @@ async def test_a_round_of_calls_runs_concurrently_and_answers_in_order(
 async def test_each_reply_records_its_token_usage(graph, fake_llm: FakeLLM):
     fake_llm.route("general").reply("general", sized("Hello!", 3100))
     state = await say(graph, "hi")
-    assert state["message_meta"][-1]["usage"] == {"prompt": 3100, "cached": 1550, "out": 40}
+    assert state["message_meta"][-1]["usage"] == {
+        "prompt": 3100,
+        "cached": 1550,
+        "out": 40,
+        "model": "fake",
+    }
     assert state["last_prompt_tokens"] == 3100
     sent = fake_llm.calls_for("general")[0]["contents"]
     assert all("usage" not in str(m) for m in sent)  # meta never reaches the model
@@ -309,3 +314,161 @@ async def test_compaction_can_be_switched_off(fake_llm: FakeLLM, settings, store
         fake_llm.route("inquiry").reply("inquiry", sized(f"Q{n}?", 50000))
         await say(graph, f"detail {n}")
     assert fake_llm.calls_for("compaction") == []
+
+
+# --- the Librarian's search, run before its first call ----------------------------------
+
+RESULTS = [
+    {
+        "title": "Statins",
+        "url": "https://medlineplus.gov/statins.html",
+        "source": "NLM",
+        "summary": "...",
+    }
+]
+
+
+async def test_router_search_terms_are_searched_before_the_librarian_answers(
+    graph, fake_llm: FakeLLM, monkeypatch
+):
+    from inquiry.tools import medlineplus
+
+    searched: list[str] = []
+
+    async def fake_search(query: str) -> list[dict[str, str]]:
+        searched.append(query)
+        return RESULTS
+
+    monkeypatch.setattr(medlineplus, "search", fake_search)
+    fake_llm.routes.append(
+        {
+            "agent": "knowledge",
+            "risk_level": "low",
+            "reason": "q",
+            "search_terms": "statins  side effects",
+        }
+    )
+    fake_llm.reply(
+        "knowledge",
+        text_turn("Statins lower LDL. Sources: [Statins](https://medlineplus.gov/statins.html)"),
+    )
+    state = await say(graph, "how do statins work?")
+    assert searched == ["statins side effects"]
+    part = state["messages"][0]["parts"][-2]["text"]
+    assert part.startswith('<medlineplus_results terms="statins side effects">')
+    assert "https://medlineplus.gov/statins.html" in part
+    (only,) = fake_llm.calls_for("knowledge")  # answered in one call: no forced search
+    assert only["tool_mode"] == "AUTO" and state["prefetched"] == "knowledge"
+    assert state["route"]["search_terms"] == "statins side effects"
+
+
+@pytest.mark.parametrize("outcome", ["nothing", "failure"])
+async def test_without_results_the_librarian_still_searches_first(
+    graph, fake_llm: FakeLLM, monkeypatch, outcome: str
+):
+    from inquiry.tools import medlineplus
+
+    async def fake_search(query: str) -> list[dict[str, str]]:
+        if outcome == "failure":
+            raise RuntimeError("rate_limited")
+        return []
+
+    monkeypatch.setattr(medlineplus, "search", fake_search)
+    fake_llm.routes.append(
+        {"agent": "knowledge", "risk_level": "low", "reason": "q", "search_terms": "zzz"}
+    )
+    fake_llm.reply("knowledge", call_turn("handoff", {"reason": "x", "to": "general"}))
+    fake_llm.reply("general", text_turn("ok"))
+    state = await say(graph, "obscure question")
+    assert not any(
+        "<medlineplus_results" in p.get("text", "") for p in state["messages"][0]["parts"]
+    )
+    first = fake_llm.calls_for("knowledge")[0]
+    assert first["tool_mode"] == "ANY"
+
+
+async def test_other_routes_carry_no_search_terms(graph, fake_llm: FakeLLM):
+    fake_llm.routes.append(
+        {"agent": "general", "risk_level": "low", "reason": "q", "search_terms": "ignored"}
+    )
+    fake_llm.reply("general", text_turn("Hi!"))
+    state = await say(graph, "hello")
+    assert "search_terms" not in state["route"]
+
+
+# --- follow-up answers skip the router -----------------------------------------------------
+
+
+async def asked(graph: Any, fake_llm: FakeLLM, agent: str, question: str) -> None:
+    fake_llm.route(agent).reply(agent, text_turn(question))
+    await say(graph, "I've had a cough for a while")
+
+
+async def test_a_calm_answer_to_the_specialists_question_skips_the_router(graph, fake_llm):
+    await asked(graph, fake_llm, "inquiry", "How long has it lasted, and any fever?")
+    fake_llm.reply("inquiry", text_turn("Thanks."))
+    state = await say(graph, "About two weeks, no fever")
+    assert len(fake_llm.calls_for("supervisor")) == 1  # turn 1 only
+    assert state["route"] == {"agent": "inquiry", "risk_level": "unknown", "reason": "follow_up"}
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "It suddenly got much worse and now my chest hurts",  # escalation words
+        "突然加重了",
+        "x" * 200,  # long: probably more than an answer
+    ],
+)
+async def test_escalating_or_long_answers_still_go_to_the_router(graph, fake_llm, answer: str):
+    await asked(graph, fake_llm, "inquiry", "How long has it lasted?")
+    fake_llm.route("inquiry").reply("inquiry", text_turn("Thanks."))
+    state = await say(graph, answer)
+    assert len(fake_llm.calls_for("supervisor")) == 2
+    assert state["route"]["reason"] == "test"
+
+
+async def test_red_flags_beat_a_follow_up(graph, fake_llm):
+    await asked(graph, fake_llm, "inquiry", "Any other symptoms?")
+    state = await say(graph, "I have crushing chest pain")
+    assert state["route"]["agent"] == "emergency"
+
+
+@pytest.mark.parametrize(
+    ("agent", "reply"),
+    [("inquiry", "Thanks, that helps."), ("general", "Anything else I can help with?")],
+)
+async def test_no_question_or_the_front_desk_means_the_router_decides(
+    graph, fake_llm, agent, reply
+):
+    await asked(graph, fake_llm, agent, reply)
+    fake_llm.route("knowledge").reply(
+        "knowledge", call_turn("handoff", {"reason": "x", "to": "general"})
+    )
+    fake_llm.reply("general", text_turn("ok"))
+    await say(graph, "what is asthma")
+    assert len(fake_llm.calls_for("supervisor")) == 2
+
+
+async def test_the_skip_can_be_switched_off(fake_llm: FakeLLM, settings, store):
+    off = settings.model_copy(update={"router_skip_follow_ups": False})
+    g = build_graph(fake_llm, off).compile(checkpointer=InMemorySaver(), store=store)
+    await asked(g, fake_llm, "inquiry", "How long?")
+    fake_llm.route("inquiry").reply("inquiry", text_turn("Thanks."))
+    await say(g, "two days")
+    assert len(fake_llm.calls_for("supervisor")) == 2
+
+
+async def test_a_phrase_that_finds_nothing_is_retried_shorter(monkeypatch):
+    from inquiry.tools import medlineplus
+
+    asked: list[str] = []
+
+    async def fake_search(query: str) -> list[dict[str, str]]:
+        asked.append(query)
+        return RESULTS if query == "statins side" else []
+
+    monkeypatch.setattr(medlineplus, "search", fake_search)
+    part = await medlineplus.medlineplus_results_part("statins side effects mechanism")
+    assert asked == ["statins side effects mechanism", "statins side"]
+    assert part is not None and part.startswith('<medlineplus_results terms="statins side">')

@@ -82,7 +82,7 @@ def acted_this_turn(state: InquiryState, agent: str) -> bool:
     return False
 
 
-def usage_of(usage: dict[str, Any]) -> dict[str, int]:
+def usage_of(usage: dict[str, Any]) -> dict[str, Any]:
     """Token counts of one model call, compactly (for message_meta and compaction)."""
     keys = {
         "prompt": "prompt_token_count",
@@ -187,13 +187,13 @@ def add_agent(
             finish = "confirm" if gated else "tools"
         update = add_message(turn.content, agent=cfg.name, kind="model")
         usage = usage_of(turn.usage)
-        if usage:  # context-size telemetry beside the message (never sent to the model)
-            update["message_meta"][0]["usage"] = usage
+        # Context-size telemetry beside the message (never sent to the model).
+        update["message_meta"][0]["usage"] = {**usage, "model": turn.model}
         return update | {
             "last_finish": finish,
             "active_agent": cfg.name,
             "confirmations": None,
-            "last_prompt_tokens": usage.get("prompt", state.get("last_prompt_tokens", 0)),
+            "last_prompt_tokens": int(usage.get("prompt", state.get("last_prompt_tokens", 0))),
         }
 
     async def confirm(state: InquiryState, runtime: Runtime[RunContext]) -> dict[str, Any]:

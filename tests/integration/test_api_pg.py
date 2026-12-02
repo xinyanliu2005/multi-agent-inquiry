@@ -977,3 +977,72 @@ async def test_download_and_delete_everything():
     with psycopg.connect(DB_URL) as conn:
         row = conn.execute("SELECT count(*) FROM feedback WHERE user_id = %s", (u,)).fetchone()
         assert row is not None and row[0] == 0
+
+
+async def test_turn_metrics_quota_and_the_admin_performance_view():
+    from inquiry.db.model_usage import PgModelUsage
+
+    u, admin = user(), user()
+    llm = FakeLLM()
+    async with running_app(llm, admin_users=admin) as c:
+        sid = (await c.post("/api/sessions", json={}, headers={"X-User-Id": u})).json()["id"]
+        llm.route("general").reply("general", text_turn("Hello!"))
+        await chat(c, sid, "hi", u)
+        await wait_idle(c)
+        deps = c.app.state.deps  # type: ignore[attr-defined]
+        usage: PgModelUsage = deps.model_usage
+        model = f"it-model-{uuid.uuid4().hex[:6]}"
+        usage.request(model)
+        usage.limited(model, per_day=True, limit=20, retry_after_s=3600)
+        await usage.drain()
+        assert model in await usage.exhausted()
+        assert (await c.get("/api/admin/performance", headers={"X-User-Id": u})).status_code == 403
+        perf = (await c.get("/api/admin/performance", headers={"X-User-Id": admin})).json()
+        general = next(a for a in perf["by_agent"] if a["agent"] == "general")
+        assert general["turns"] >= 1 and general["p50_ms"] >= 0
+        row = next(q for q in perf["quota_today"] if q["model"] == model)
+        assert row["requests"] == 1 and row["rate_limited"] == 1 and row["daily_limit"] == 20
+        assert row["exhausted_until"] is not None
+        await c.delete(f"/api/sessions/{sid}", headers={"X-User-Id": u})
+    with psycopg.connect(DB_URL) as conn:
+        n = conn.execute(
+            "SELECT count(*) FROM turn_metrics WHERE session_id = %s", (sid,)
+        ).fetchone()
+        assert n is not None and n[0] == 0  # deleted with the session
+        conn.execute("DELETE FROM model_usage WHERE model = %s", (model,))
+
+
+async def test_inactive_conversations_are_pruned_to_their_latest_checkpoint():
+    from inquiry.maintenance import prune_inactive
+
+    u = user()
+    llm = FakeLLM()
+    async with running_app(llm) as c:
+        sid = (await c.post("/api/sessions", json={}, headers={"X-User-Id": u})).json()["id"]
+        for text in ("hi", "thanks"):
+            llm.route("general").reply("general", text_turn(f"reply to {text}"))
+            await chat(c, sid, text, u)
+        await wait_idle(c)
+        with psycopg.connect(DB_URL) as conn:
+            before = conn.execute(
+                "SELECT count(*) FROM checkpoints WHERE thread_id = %s", (sid,)
+            ).fetchone()
+            conn.execute(
+                "UPDATE sessions SET updated_at = now() - interval '40 days' WHERE id = %s", (sid,)
+            )
+        deps = c.app.state.deps  # type: ignore[attr-defined]
+        assert await prune_inactive(deps.pool, deps.checkpointer, 30) >= 1
+        with psycopg.connect(DB_URL) as conn:
+            after = conn.execute(
+                "SELECT count(*) FROM checkpoints WHERE thread_id = %s", (sid,)
+            ).fetchone()
+        assert before is not None and after is not None and before[0] > 5 and after[0] == 1
+        got = (await c.get(f"/api/sessions/{sid}", headers={"X-User-Id": u})).json()
+        assert [m["text"] for m in got["messages"]] == [
+            "hi",
+            "reply to hi",
+            "thanks",
+            "reply to thanks",
+        ]
+        assert await prune_inactive(deps.pool, deps.checkpointer, 30) == 0  # not again
+        await c.delete(f"/api/sessions/{sid}", headers={"X-User-Id": u})

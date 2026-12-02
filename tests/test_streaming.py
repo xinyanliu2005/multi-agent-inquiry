@@ -13,7 +13,7 @@ async def test_turn_completes_even_if_client_disconnects(graph, fake_llm: FakeLL
     finished: list[str | None] = []
     runs: set[asyncio.Task[None]] = set()
 
-    async def on_finish(agent: str | None) -> None:
+    async def on_finish(agent: str | None, ms: int) -> None:
         finished.append(agent)
 
     events = start_turn(
@@ -39,7 +39,7 @@ async def test_sse_stream_has_ordered_events(graph, fake_llm: FakeLLM):
     fake_llm.route("general").reply("general", text_turn("您好"))
     sid = uuid.uuid4()
 
-    async def on_finish(agent: str | None) -> None:
+    async def on_finish(agent: str | None, ms: int) -> None:
         return None
 
     events = start_turn(

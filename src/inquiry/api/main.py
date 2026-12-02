@@ -8,6 +8,7 @@ one LLM client.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -36,12 +37,15 @@ from inquiry.api.routes import (
 from inquiry.config import Settings, get_settings
 from inquiry.db.documents import PgDocumentRepo
 from inquiry.db.feedback import PgFeedbackRepo
+from inquiry.db.model_usage import PgModelUsage
 from inquiry.db.pool import create_pool
 from inquiry.db.ratelimit import PgRateLimiter
 from inquiry.db.sessions import PgSessionRepo
+from inquiry.db.turn_metrics import PgTurnMetrics
 from inquiry.graph.builder import build_graph
 from inquiry.llm.client import GeminiClient, LLMClient
 from inquiry.llm.embeddings import GeminiEmbeddings, index_config
+from inquiry.maintenance import maintenance_loop
 from inquiry.observability import RequestIdMiddleware, configure_logging
 from inquiry.tools import medlineplus
 
@@ -78,6 +82,9 @@ def create_app(
             checkpointer=checkpointer, store=store
         )
         runs: set[asyncio.Task[None]] = set()
+        usage = PgModelUsage(pool)
+        if isinstance(client, GeminiClient):
+            client.attach_usage(usage)
         app.state.deps = AppDeps(
             settings=s,
             graph=graph,
@@ -90,6 +97,8 @@ def create_app(
             runs=runs,
             limiter=PgRateLimiter(pool),
             feedback=PgFeedbackRepo(pool),
+            metrics=PgTurnMetrics(pool),
+            model_usage=usage,
             verifier=verifier
             or (
                 OidcVerifier(issuer=s.oidc_issuer, audience=s.oidc_client_id)
@@ -99,9 +108,14 @@ def create_app(
         )
         if not getattr(client, "configured", True):
             log.warning("GEMINI_API_KEY is not set: chat turns will return a config error")
+        upkeep = asyncio.create_task(maintenance_loop(app.state.deps))
         try:
             yield
         finally:
+            upkeep.cancel()  # stop it before the pool closes under it
+            with contextlib.suppress(asyncio.CancelledError):
+                await upkeep
+            await usage.drain()
             if runs:  # let in-flight turns finish and checkpoint before closing the pool
                 await asyncio.wait(runs, timeout=SHUTDOWN_GRACE_S)
             aclose = getattr(client, "aclose", None)

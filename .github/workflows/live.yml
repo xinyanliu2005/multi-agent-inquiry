@@ -29,3 +29,10 @@ jobs:
       - name: extraction eval
         if: env.GEMINI_API_KEY != ''
         run: uv run python evals/run_extraction.py
+      - name: answer-quality eval (5 scenarios, default model; fails below 80%)
+        if: env.GEMINI_API_KEY != ''
+        run: >-
+          uv run python evals/run_quality.py
+          --configs gemini-3.5-flash-lite:medium
+          --only inq-severe-bp-reading,kno-statins,rep-ldl-trend,nut-skip-meals,gen-booking
+          --judge-fallback gemini-3.1-flash-lite --min-pass 0.8

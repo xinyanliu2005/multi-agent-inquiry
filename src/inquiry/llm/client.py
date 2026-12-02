@@ -9,14 +9,16 @@ They are passed to the SDK unchanged, so thought signatures round-trip byte-for-
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import io
 import logging
+import re
 import statistics
 import time
 from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, Literal, Protocol, TypeVar, cast
 
 import httpx
@@ -38,6 +40,7 @@ from google.genai import errors, types
 from pydantic import BaseModel, ValidationError
 
 from inquiry.config import Settings, ThinkingLevel
+from inquiry.db.model_usage import UsageRecorder
 
 log = logging.getLogger(__name__)
 
@@ -83,6 +86,28 @@ HEDGE_FLOOR_S = 2.0  # never hedge sooner than this
 HEDGE_P90_FACTOR = 1.25
 HEDGE_WINDOW = 30  # recent start latencies kept per (model, kind)
 SLOW_COOLDOWN_S = 120.0  # a model that lost a race goes to the back of the chain this long
+MAX_QUOTA_COOLDOWN_S = 26 * 3600.0  # never trust a RetryInfo beyond a day and a bit
+
+
+def quota_of(e: BaseException) -> tuple[float | None, bool, int | None]:
+    """(retry after seconds, per-day quota?, the quota's limit) from a 429's google.rpc
+    details. Seen 2026-11-29 on the free tier: a QuotaFailure with quotaId
+    "GenerateRequestsPerDayPerProjectPerModel-FreeTier", quotaValue "20", and a RetryInfo
+    of "69063s" (until the Pacific-midnight reset)."""
+    details = getattr(e, "details", None)
+    err = details.get("error", details) if isinstance(details, dict) else {}
+    retry, per_day, limit = None, False, None
+    for d in (err or {}).get("details") or []:
+        kind = str(d.get("@type", ""))
+        if kind.endswith("RetryInfo"):
+            match = re.fullmatch(r"\s*([\d.]+)s\s*", str(d.get("retryDelay", "")))
+            retry = float(match.group(1)) if match else None
+        elif kind.endswith("QuotaFailure"):
+            for v in d.get("violations") or []:
+                per_day = per_day or "PerDay" in str(v.get("quotaId", ""))
+                with contextlib.suppress(TypeError, ValueError):
+                    limit = int(v.get("quotaValue"))
+    return retry, per_day, limit
 
 
 class _Superseded(Exception):
@@ -322,6 +347,19 @@ class GeminiClient:
         # start latencies per (model, "stream" | "call") to learn each model's normal.
         self._hedge_after_s = hedge_after_s
         self._starts: dict[tuple[str, str], deque[float]] = {}
+        self._usage: UsageRecorder | None = None  # db/model_usage.py, wired in the lifespan
+
+    def attach_usage(self, recorder: UsageRecorder) -> None:
+        self._usage = recorder
+
+    def mark_exhausted(self, model: str, until: datetime) -> None:
+        """Skip `model` (back of the chain) until `until`: its daily quota is gone, as
+        another worker or an earlier run of this one recorded."""
+        left = (until - datetime.now(UTC)).total_seconds()
+        if left > 0:
+            self._cooldown_until[model] = max(
+                self._cooldown_until.get(model, 0), time.monotonic() + left
+            )
 
     @classmethod
     def from_settings(cls, settings: Settings) -> GeminiClient:
@@ -649,6 +687,8 @@ class GeminiClient:
             def launch() -> None:
                 use = chain[len(tried)]
                 tried.append(use)
+                if self._usage is not None:
+                    self._usage.request(use)
                 t0 = time.monotonic()
                 task = asyncio.create_task(attempt(use, lambda: claim(use, t0)))
                 running[task] = (use, t0)
@@ -698,9 +738,24 @@ class GeminiClient:
                             exc, (errors.ClientError, errors.ServerError, *_TIMEOUTS, *_TRANSPORT)
                         ) and not (isinstance(exc, errors.ClientError) and exc.code != 429):
                             quota = isinstance(exc, errors.ClientError)
-                            self._cooldown_until[use] = time.monotonic() + (
-                                QUOTA_COOLDOWN_S if quota else OVERLOAD_COOLDOWN_S
-                            )
+                            wait = OVERLOAD_COOLDOWN_S
+                            if quota:
+                                # The 429 says when it resets: a per-minute limit
+                                # recovers in seconds, a daily one at Pacific midnight.
+                                retry, per_day, limit = quota_of(exc)
+                                wait = min(retry or QUOTA_COOLDOWN_S, MAX_QUOTA_COOLDOWN_S)
+                                if per_day:
+                                    log.warning(
+                                        "llm.quota_exhausted model=%s limit=%s resets_in_h=%.1f",
+                                        use,
+                                        limit,
+                                        wait / 3600,
+                                    )
+                                if self._usage is not None:
+                                    self._usage.limited(
+                                        use, per_day=per_day, limit=limit, retry_after_s=retry
+                                    )
+                            self._cooldown_until[use] = time.monotonic() + wait
                             failure, reason = (
                                 exc,
                                 str(getattr(exc, "code", None) or type(exc).__name__),
