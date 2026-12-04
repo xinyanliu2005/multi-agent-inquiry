@@ -34,11 +34,13 @@ from inquiry.nutrition.log import (
     delete_weight,
     exercise_kcal_at,
     get_plan,
+    latest_by,
     save_plan,
     set_weight,
     summaries,
     update_entry,
     weight_on_or_before,
+    weights_until,
 )
 
 log = logging.getLogger(__name__)
@@ -108,10 +110,11 @@ async def overview(
 ) -> dict[str, Any]:
     day = _check_day(day or date.today())
     plan = await get_plan(deps.store, user)
-    trend = await summaries(deps.store, user, plan, day - timedelta(days=days - 1), day)
+    weights = await weights_until(deps.store, user, day)  # one query for all three lookups
+    trend = await summaries(deps.store, user, plan, day - timedelta(days=days - 1), day, weights)
     today = trend[-1]
-    week_ago = await weight_on_or_before(deps.store, user, day - timedelta(days=7))
-    latest = await weight_on_or_before(deps.store, user, day)
+    week_ago = latest_by(weights, day - timedelta(days=7))
+    latest = latest_by(weights, day)
     return {
         "plan": plan.model_dump() if plan else None,
         "min_goal_kg": round(min_goal_kg(plan.height_cm), 1) if plan else None,

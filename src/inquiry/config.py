@@ -63,9 +63,11 @@ class Settings(BaseSettings):
 
     thinking_supervisor: ThinkingLevel = "low"
     thinking_inquiry: ThinkingLevel = "medium"
-    thinking_knowledge: ThinkingLevel = "medium"
-    thinking_report: ThinkingLevel = "medium"
-    thinking_nutrition: ThinkingLevel = "medium"
+    # Eval 2026-12-03 (Flash-Lite, 12 scenarios x 2): low matched medium (22/24 vs 21/24,
+    # safety 5.0 both) with 55% fewer thinking tokens; the triage agent stays at medium.
+    thinking_knowledge: ThinkingLevel = "low"
+    thinking_report: ThinkingLevel = "low"
+    thinking_nutrition: ThinkingLevel = "low"
     thinking_general: ThinkingLevel = "low"
     thinking_extraction: ThinkingLevel = "high"
     thinking_estimate: ThinkingLevel = "low"

@@ -266,4 +266,7 @@ What it bounds: a request's size stays near the budget (fixed overhead of about 
 | Answer-quality eval on the new default (Flash-Lite, `medium`, 12 scenarios × 2) | 23/24 passed, mean score 4.96, 4.05 s a reply; routing eval 43/44 |
 | A turn whose primary model is queued, before → after hedging | over 30 s (deadline, then fallback) → 9.8 s; the next turn 2.0 s |
 
+| Router sweep, 44 cases at 12 calls/min (2026-12-02) | 3.5 Flash-Lite `low`: 97.7%, 1.19 s p50, 2.47 s p95; `minimal`: 97.6%, 1.14 s p50, 1.76 s p95 (kept at `low`: risk levels aren't scored); 3.1 Flash-Lite: 24 of 44 calls unavailable that night |
+| Thinking share of generated tokens, specialists on Flash-Lite | about 70% (500–900 thinking vs 170–260 visible per reply) |
+
 The model call, not the graph, is where the time goes: a single Flash answer took 9–34 s on the free tier, and 900–1,900 of its output tokens were thinking. Cutting calls per turn is the lever that matters, and the next one, if latency still hurts, is each agent's `thinking_level`.

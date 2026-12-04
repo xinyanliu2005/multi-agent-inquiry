@@ -156,19 +156,31 @@ async def entries_between(store: BaseStore, user_id: str, start: date, end: date
     )
 
 
-async def weight_on_or_before(
-    store: BaseStore, user_id: str, day: date
-) -> tuple[date, float] | None:
-    """The most recent logged weight up to `day` (the baseline uses it on days without one)."""
+Weights = list[tuple[int, float]]  # (day as 8-digit int, kg), oldest first
+
+
+async def weights_until(store: BaseStore, user_id: str, day: date) -> Weights:
+    """Every logged weight up to `day`, oldest first: one query that answers any number
+    of "latest weight on or before" questions (the overview asks three)."""
     items = await store.asearch(
         log_ns(user_id),
         filter={"kind": "weight", "day": {"$lte": day_int(day)}},
         limit=MAX_ITEMS_PER_QUERY,
     )
-    if not items:
-        return None
-    latest = max(items, key=lambda i: i.value["day"])
-    return day_date(latest.value["day"]), float(latest.value["weight_kg"])
+    return sorted((int(i.value["day"]), float(i.value["weight_kg"])) for i in items)
+
+
+def latest_by(weights: Weights, day: date) -> tuple[date, float] | None:
+    n = day_int(day)
+    found = [w for w in weights if w[0] <= n]
+    return (day_date(found[-1][0]), found[-1][1]) if found else None
+
+
+async def weight_on_or_before(
+    store: BaseStore, user_id: str, day: date
+) -> tuple[date, float] | None:
+    """The most recent logged weight up to `day` (the baseline uses it on days without one)."""
+    return latest_by(await weights_until(store, user_id, day), day)
 
 
 async def exercise_kcal_at(
@@ -226,10 +238,21 @@ class DaySummary:
 
 
 async def summaries(
-    store: BaseStore, user_id: str, plan: WeightPlan | None, start: date, end: date
+    store: BaseStore,
+    user_id: str,
+    plan: WeightPlan | None,
+    start: date,
+    end: date,
+    weights: Weights | None = None,
 ) -> list[DaySummary]:
+    """One summary per day. Pass `weights` (from weights_until) when the caller already
+    has them, to save a query."""
     entries = await entries_between(store, user_id, start, end)
-    before = await weight_on_or_before(store, user_id, start - timedelta(days=1))
+    before = (
+        latest_by(weights, start - timedelta(days=1))
+        if weights is not None
+        else await weight_on_or_before(store, user_id, start - timedelta(days=1))
+    )
     current = before[1] if before else None
     out: list[DaySummary] = []
     day = start

@@ -19,6 +19,7 @@ import statistics
 import time
 import uuid
 from collections.abc import Callable, Sequence
+from contextvars import ContextVar
 from typing import Any
 
 import httpx
@@ -26,6 +27,13 @@ import httpx
 from inquiry.api.main import create_app
 from inquiry.config import Settings
 from inquiry.llm.client import ModelTurn
+
+# Which turn a model call belongs to. Set by the simulated patient before each request; the
+# request (and the background task running the turn) inherit it, so the scripted model can
+# record the time it spent on each turn and the report can subtract it.
+TURN: ContextVar[str] = ContextVar("turn", default="")
+MODEL_S: dict[str, float] = {}
+CALLS: dict[str, int] = {}
 
 
 class ScriptedLLM:
@@ -36,8 +44,12 @@ class ScriptedLLM:
     def __init__(self, latency: float) -> None:
         self.latency = latency
 
-    async def _wait(self) -> None:
-        await asyncio.sleep(self.latency * random.uniform(0.7, 1.3))
+    async def _wait(self, share: float = 1.0) -> None:
+        seconds = self.latency * share * random.uniform(0.7, 1.3)
+        key = TURN.get()
+        MODEL_S[key] = MODEL_S.get(key, 0.0) + seconds
+        CALLS[key] = CALLS.get(key, 0) + 1
+        await asyncio.sleep(seconds)
 
     async def stream_turn(self, *, on_text: Callable[[str], None], **_: Any) -> ModelTurn:
         await self._wait()
@@ -47,7 +59,7 @@ class ScriptedLLM:
         return ModelTurn(content=content, finish_reason="STOP", outcome="ok", model="scripted")
 
     async def generate_json(self, *, schema: Any, **_: Any) -> Any:
-        await asyncio.sleep(self.latency * 0.3)
+        await self._wait(0.3)  # the router: a short call
         return schema.model_validate({"agent": "inquiry", "risk_level": "low", "reason": "x"})
 
     async def generate_text(self, **_: Any) -> str:
@@ -62,12 +74,18 @@ class ScriptedLLM:
 
 
 async def patient(
-    client: httpx.AsyncClient, turns: int, latencies: list[float], errors: list[str]
+    client: httpx.AsyncClient,
+    turns: int,
+    latencies: list[float],
+    errors: list[str],
+    overheads: list[float],
 ) -> str:
     user = f"load-{uuid.uuid4().hex[:8]}"
     hdr = {"X-User-Id": user}
     sid = (await client.post("/api/sessions", json={}, headers=hdr)).json()["id"]
     for n in range(turns):
+        key = f"{user}:{n}"
+        TURN.set(key)
         started = time.monotonic()
         r = await client.post(
             f"/api/sessions/{sid}/chat", json={"text": f"My knee hurts ({n})"}, headers=hdr
@@ -76,7 +94,9 @@ async def patient(
         if r.status_code != 200 or "done" not in events or "error" in events:
             errors.append(f"{r.status_code} {events[-1:]}")
         else:
-            latencies.append(time.monotonic() - started)
+            took = time.monotonic() - started
+            latencies.append(took)
+            overheads.append(took - MODEL_S.get(key, 0.0))
     return user
 
 
@@ -97,6 +117,7 @@ async def main(users: int, turns: int, pool: int, latency: float) -> None:
     app = create_app(settings, llm=ScriptedLLM(latency))  # type: ignore[arg-type]
     latencies: list[float] = []
     errors: list[str] = []
+    overheads: list[float] = []
     peak: dict[str, Any] = {}
 
     async with app.router.lifespan_context(app):
@@ -113,7 +134,7 @@ async def main(users: int, turns: int, pool: int, latency: float) -> None:
             watcher = asyncio.create_task(watch())
             started = time.monotonic()
             ids = await asyncio.gather(
-                *(patient(c, turns, latencies, errors) for _ in range(users))
+                *(patient(c, turns, latencies, errors, overheads) for _ in range(users))
             )
             elapsed = time.monotonic() - started
             watcher.cancel()
@@ -143,9 +164,13 @@ async def main(users: int, turns: int, pool: int, latency: float) -> None:
                     "p95": round(pct(latencies, 0.95), 2) if latencies else None,
                     "max": round(max(latencies), 2) if latencies else None,
                 },
-                "app_overhead_p50_s": round(statistics.median(latencies) - latency * 1.3, 2)
-                if latencies
-                else None,
+                # Turn time minus the simulated model time of that same turn: what the app
+                # (API, graph, Postgres, pool waits) adds, per turn.
+                "app_overhead_s": {
+                    "p50": round(statistics.median(overheads), 3) if overheads else None,
+                    "p95": round(pct(overheads, 0.95), 3) if overheads else None,
+                },
+                "model_calls_per_turn": round(sum(CALLS.values()) / max(len(CALLS), 1), 2),
                 "pool_peak": {
                     "connections": peak.get("pool_size"),
                     "waiting": peak.get("requests_waiting"),

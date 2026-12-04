@@ -605,6 +605,22 @@ Scale the API by adding containers, not workers: the run lease, rate limits, che
 
 **Load test** (`evals/loadtest.py`: the real API, graph, and Postgres in-process, with a scripted model and no quota), 2026-11-24: 100 concurrent patients × 3 turns with 1.5 s of simulated model time per answer: 300/300 turns, p50 2.17 s, p95 2.87 s, about 0.22 s of app overhead per turn, with a 5-connection pool. A 10-connection pool changed nothing: each database call is short, so requests queue only briefly. The practical ceiling is the Gemini quota, not the app.
 
+### 10.2 Measured app-side costs (2026-12-02)
+
+What the app itself costs, measured with a scripted model so Gemini's time is excluded:
+
+| Measurement | Result | Change made |
+|---|---|---|
+| One turn, idle system (API + graph + Postgres, sequential) | 21 ms p50 | none needed: a model call is 2–8 s |
+| Full state read (`aget_state`) by thread length | 1.2 ms (10 turns), 2.3 ms (100 turns) | none: the two per turn cost under 5 ms |
+| Connection checks on checkout | 19.1 per turn → 0.1 | check only connections idle ≥ 30 s (`db/pool.py`): ~19 fewer round trips per turn, ~19 ms at a 1 ms RTT to a hosted database |
+| Deleting a conversation with 200k `turn_metrics` + 40k `feedback` rows | 12.1 ms → 0.4 ms | indexes on `session_id` for both (migration 006); the cascade scanned both tables |
+| `GET /api/me/weight` (90 days of log), loaded with every page | 25.5 ms → 15.7 ms | one weights query answers all three "latest weight on or before" lookups |
+| 100 concurrent patients × 3 turns, 1.5 s model, per-turn app overhead (turn time minus that turn's simulated model time) | p50 0.14 s (pool 5), 0.09 s (pool 10), 0.10 s (pool 20); p95 0.58–0.67 s | keep `DB_POOL_MAX_SIZE=10`: a bigger pool doesn't move the tail, which is the single process; scale with containers |
+| Model calls per turn in that test | 1.33 (the router runs on first turns; follow-up answers skip it) | |
+| Docker images | api 475 → 422 MB, ui 874 → 848 MB | uv and its build settings only in build stages; the UI's size is Streamlit's own pyarrow, pandas and numpy (~300 MB) |
+| Streamlit: bytes to the browser per rerun; page loads | 18 KB per rerun (unchanged elements, like the 25 KB stylesheet, aren't resent); 0.26–0.9 s per page after the first load | the read cache's key now includes a per-tab id, so a reload never shows another tab's pre-write copy |
+
 ## 11. API surface
 
 | Method | Path | Purpose | Status |

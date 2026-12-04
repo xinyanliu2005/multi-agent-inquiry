@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import uuid
 from collections.abc import Iterator
 from datetime import datetime
 from typing import Any
@@ -57,9 +58,13 @@ def _cached_get(
 
 
 def _identity() -> str:
-    """Cache key for the caller (a hash, so no token sits in the cache's keys)."""
+    """Cache key for this caller in this browser tab: a hash of who they are (so no token
+    sits in the cache's keys) plus a per-tab id. The per-tab id matters: write counters
+    start at 0 in every new tab, so without it a reload could be served another tab's
+    pre-write copy for up to CACHE_TTL_S."""
     raw = st.session_state.get("id_token") or st.session_state.get("user_id", "")
-    return hashlib.sha256(str(raw).encode()).hexdigest()[:24]
+    tab = st.session_state.setdefault("api_tab", uuid.uuid4().hex)
+    return hashlib.sha256(f"{raw}\x00{tab}".encode()).hexdigest()[:24]
 
 
 def changed() -> None:

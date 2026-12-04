@@ -348,6 +348,11 @@ class GeminiClient:
         self._hedge_after_s = hedge_after_s
         self._starts: dict[tuple[str, str], deque[float]] = {}
         self._usage: UsageRecorder | None = None  # db/model_usage.py, wired in the lifespan
+        # Per-minute limits learned from 429s, and this process's recent sends per model:
+        # a model already at its limit this minute goes to the back of the chain rather
+        # than being sent a request that would 429 (free-tier limits are a few a minute).
+        self._rpm_limit: dict[str, int] = {}
+        self._sent: dict[str, deque[float]] = {}
 
     def attach_usage(self, recorder: UsageRecorder) -> None:
         self._usage = recorder
@@ -609,15 +614,29 @@ class GeminiClient:
 
         await self._mapped("files.delete", go)
 
+    def _at_rate_limit(self, model: str, now: float) -> bool:
+        limit = self._rpm_limit.get(model)
+        sent = self._sent.get(model)
+        if not limit or not sent:
+            return False
+        while sent and now - sent[0] > 60:
+            sent.popleft()
+        return len(sent) >= limit
+
     def chain(self, model: str) -> list[str]:
         """Models to try, in order: the requested one, then the fallbacks. Models cooling
-        down after a recent failure go to the back (soonest-recovering first) instead of
-        being dropped, so one blip on the only healthy model can't fail the turn."""
+        down after a recent failure, or already at their learned per-minute limit, go to
+        the back (soonest-recovering first) instead of being dropped, so one blip on the
+        only healthy model can't fail the turn."""
         models = list(dict.fromkeys([model, *self._fallbacks]))
         now = time.monotonic()
-        ready = [m for m in models if self._cooldown_until.get(m, 0) <= now]
+        ready = [
+            m
+            for m in models
+            if self._cooldown_until.get(m, 0) <= now and not self._at_rate_limit(m, now)
+        ]
         cooling = sorted(
-            (m for m in models if m not in ready), key=lambda m: self._cooldown_until[m]
+            (m for m in models if m not in ready), key=lambda m: self._cooldown_until.get(m, 0)
         )
         return ready + cooling
 
@@ -687,6 +706,7 @@ class GeminiClient:
             def launch() -> None:
                 use = chain[len(tried)]
                 tried.append(use)
+                self._sent.setdefault(use, deque(maxlen=1000)).append(time.monotonic())
                 if self._usage is not None:
                     self._usage.request(use)
                 t0 = time.monotonic()
@@ -744,6 +764,8 @@ class GeminiClient:
                                 # recovers in seconds, a daily one at Pacific midnight.
                                 retry, per_day, limit = quota_of(exc)
                                 wait = min(retry or QUOTA_COOLDOWN_S, MAX_QUOTA_COOLDOWN_S)
+                                if limit and not per_day:
+                                    self._rpm_limit[use] = limit
                                 if per_day:
                                     log.warning(
                                         "llm.quota_exhausted model=%s limit=%s resets_in_h=%.1f",

@@ -178,3 +178,16 @@ def test_turn_numbers_sum_this_turns_calls_only():
         "thinking_tokens": 500,
         "fallback": True,
     }
+
+
+async def test_a_model_at_its_learned_per_minute_limit_goes_to_the_back():
+    c, _ = client(MINUTE_429)
+    await turn(c)  # learns 10/min for gemini-3.8-flash and cools it for 17 s
+    c._cooldown_until.clear()  # the cooldown is over...
+    assert c.chain("gemini-3.8-flash")[0] == "gemini-3.8-flash"  # 1 sent, limit 10
+    now = time.monotonic()
+    c._sent["gemini-3.8-flash"].extend([now] * 9)  # ...but 10 sent this minute
+    assert c.chain("gemini-3.8-flash") == ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
+    c._sent["gemini-3.8-flash"].clear()
+    c._sent["gemini-3.8-flash"].extend([now - 61] * 10)  # a minute ago: available again
+    assert c.chain("gemini-3.8-flash")[0] == "gemini-3.8-flash"
