@@ -1,4 +1,4 @@
-"""Document processing: Files API upload (with re-upload on expiry) and structured extraction.
+"""Document processing: Files API upload (re-upload on expiry; inline on Vertex AI) and extraction.
 
 PDFs never enter the shared conversation history (Files API uploads expire after 48 h and
 history is append-only). They are only attached to stateless sub-calls: extraction here,
@@ -26,7 +26,7 @@ EXTRACTION_PROMPT = prompts.load("extraction", with_safety=False)
 REUPLOAD_MARGIN = timedelta(minutes=10)
 
 FAILURE_MESSAGES = {
-    "config": "The AI service isn't configured yet (GEMINI_API_KEY is missing).",
+    "config": "The AI service isn't configured yet.",
     "quota": "The AI service is at its usage limit. Please try again later.",
     "unavailable": "The AI service is temporarily unavailable. Please try again.",
     "blocked": "This document couldn't be processed.",
@@ -40,10 +40,11 @@ def _fresh(doc: Document, now: datetime) -> bool:
 
 
 async def ensure_uploaded(doc: Document, repo: DocumentRepo, llm: LLMClient) -> UploadedFile:
-    """Return a usable Files API reference, uploading (again) if missing or near expiry.
-    `doc` must have been loaded with_content=True."""
+    """Return a usable file reference, uploading (again) if missing or near expiry. On
+    Vertex AI (no Files API) it is the stored bytes, sent inline. `doc` must have been
+    loaded with_content=True."""
     now = datetime.now(UTC)
-    if _fresh(doc, now):
+    if llm.files_api and _fresh(doc, now):
         assert doc.file_uri and doc.file_name
         return UploadedFile(doc.file_uri, doc.file_name, doc.mime_type, doc.file_expires_at)
     if doc.content is None:
@@ -52,6 +53,8 @@ async def ensure_uploaded(doc: Document, repo: DocumentRepo, llm: LLMClient) -> 
     uploaded = await llm.upload_file(
         data=doc.content, mime_type=doc.mime_type, display_name=f"report-{doc.id}"
     )
+    if not uploaded.name:  # inline (Vertex AI): nothing to remember
+        return uploaded
     await repo.set_file(
         doc.id, uri=uploaded.uri, name=uploaded.name, expires_at=uploaded.expires_at
     )

@@ -358,7 +358,13 @@ async def test_router_search_terms_are_searched_before_the_librarian_answers(
     assert part.startswith('<medlineplus_results terms="statins side effects">')
     assert "https://medlineplus.gov/statins.html" in part
     (only,) = fake_llm.calls_for("knowledge")  # answered in one call: no forced search
-    assert only["tool_mode"] == "AUTO" and state["prefetched"] == "knowledge"
+    # ...and no repeat search either: the first call may answer or use any other tool.
+    assert only["tool_mode"] == "VALIDATED" and state["prefetched"] == "knowledge"
+    declared = [t["name"] for t in only["tools"]]
+    assert set(only["allowed_tools"]) == set(declared) - {
+        "search_medlineplus",
+        "search_past_conversations",
+    }
     assert state["route"]["search_terms"] == "statins side effects"
 
 

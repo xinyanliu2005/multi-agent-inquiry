@@ -29,7 +29,17 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
     # --- LLM (Gemini API) -------------------------------------------------------------
+    # Which Gemini service answers. "developer": the Gemini API with GEMINI_API_KEY (the
+    # free tier, or the same key on a billing-enabled project). "vertex": Vertex AI on a
+    # Google Cloud project, billed, signed in with Application Default Credentials (on
+    # Cloud Run, the service's account; locally, `gcloud auth application-default login`).
+    # Vertex is the route covered by Google Cloud's HIPAA BAA. It has no Files API, so
+    # report PDFs travel inline in each request (total request ≤ 20 MB; base64 adds a
+    # third, which MAX_UPLOAD_MB=10 leaves room for). Same model ids on both.
+    gemini_backend: Literal["developer", "vertex"] = "developer"
     gemini_api_key: SecretStr | None = None
+    vertex_project: str = ""
+    vertex_location: str = "global"  # Gemini 3.x models are served from the global endpoint
     # Specialists default to Flash-Lite (2026-11-30): in the answer-quality eval it passed
     # every scenario but one scenario-design miss at 2-4 s a reply, while gemini-3.8-flash
     # was queued 52-280 s or 503 on the free tier (unmeasurable). Flash stays in the chain.
@@ -130,6 +140,12 @@ class Settings(BaseSettings):
     auth_mode: Literal["dev", "oidc"] = "dev"
     oidc_issuer: str = ""  # e.g. https://<tenant>.us.auth0.com/
     oidc_client_id: str = ""
+    # The React client (web/) signs in through its own Auth0 "Single Page Application"
+    # (PKCE, no client secret), so its ID tokens name a second audience. Empty: only the
+    # Streamlit client's OIDC_CLIENT_ID is accepted.
+    oidc_spa_client_id: str = ""
+    # Where the built React client lives (served at "/"); empty = <repo>/web/dist.
+    web_dist: str = ""
     # Who may open the answer-quality page: verified emails (oidc) or user ids (dev).
     admin_emails: str = ""
     admin_users: str = "dev-user"
@@ -144,6 +160,23 @@ class Settings(BaseSettings):
 
     def model_for(self, role: LLMRole) -> str:
         return getattr(self, f"model_{role}") or self.model_default
+
+    @property
+    def llm_configured(self) -> bool:
+        if self.gemini_backend == "vertex":
+            return bool(self.vertex_project)
+        return self.gemini_api_key is not None
+
+    def genai_client_args(self) -> dict[str, object]:
+        """Keyword arguments for `genai.Client` (model calls and embeddings alike)."""
+        if self.gemini_backend == "vertex":
+            return {
+                "vertexai": True,
+                "project": self.vertex_project,
+                "location": self.vertex_location,
+            }
+        key = self.gemini_api_key.get_secret_value() if self.gemini_api_key else None
+        return {"api_key": key}
 
     @property
     def fallback_models(self) -> tuple[str, ...]:

@@ -4,7 +4,7 @@ Specialists:
 - `inquiry`: the patient describes their own (or a family member's) symptoms, feels unwell, or answers symptom follow-up questions. Also asks which department to visit for their symptoms, or wants their logged blood pressure, blood sugar, or symptom diary reviewed.
 - `knowledge`: general medical knowledge questions not tied to the patient's current symptoms: diseases, tests, prevention, which screenings or vaccines the patient should get, how a medication class works in general, healthy living.
 - `report`: the patient wants a lab, imaging, or exam report explained, mentions specific report values, asks how their lab results changed over time, or refers to an uploaded document.
-- `nutrition`: weight loss or weight goals, calories, the patient's food or weight log, meal planning, what to eat (for example "what should I eat tomorrow?", "how many calories did I have today?"). Medical diets for a specific disease still go here unless the patient is describing symptoms.
+- `nutrition`: weight loss or weight goals, calories, the patient's food or weight log, meal planning, what to eat (for example "what should I eat tomorrow?", "how many calories did I have today?"). Planning the patient's own meals for a condition goes here too; a general question about what a disease's diet involves ("what should people with diabetes eat?") goes to `knowledge`, whose answers cite MedlinePlus.
 - `general`: greetings, thanks, how to use this service, hospital services, opening hours, appointments, complaints, anything non-medical or off-topic.
 
 Rules:

@@ -18,8 +18,8 @@ from inquiry.tools.handoff import HANDOFF
 pytestmark = pytest.mark.live
 
 S = get_settings()
-if not S.gemini_api_key:
-    pytest.skip("GEMINI_API_KEY not set", allow_module_level=True)
+if not S.llm_configured:  # GEMINI_API_KEY, or GEMINI_BACKEND=vertex with VERTEX_PROJECT + ADC
+    pytest.skip("no Gemini credentials", allow_module_level=True)
 
 AGENT_A = "You are agent A. If the user asks about the weather, call the handoff tool."
 AGENT_B = "You are agent B, a friendly general assistant. Answer briefly."
@@ -132,7 +132,8 @@ async def test_history_with_undeclared_function_call_is_accepted(llm: GeminiClie
 
 
 async def test_files_api_upload_and_report_extraction(llm: GeminiClient):
-    """Real Files API upload + structured extraction of a SYNTHETIC CBC report."""
+    """Real upload (Files API; inline bytes on Vertex AI) + structured extraction of a
+    SYNTHETIC CBC report."""
     from inquiry.documents.pipeline import EXTRACTION_PROMPT
     from inquiry.documents.schema import MedicalReport
     from pdfgen import CBC_REPORT, make_pdf
@@ -168,10 +169,8 @@ async def test_recall_by_meaning_still_matches_the_calibrated_cutoff():
     from inquiry.memory.episodes import MIN_SCORE, EpisodeOut, save_episode
     from inquiry.memory.long_term import episodes_ns
 
-    assert S.gemini_api_key is not None
-    emb = GeminiEmbeddings(
-        api_key=S.gemini_api_key.get_secret_value(), model=S.embedding_model, dims=S.embedding_dims
-    )
+    assert S.llm_configured
+    emb = GeminiEmbeddings.from_settings(S)
     store = InMemoryStore(index=index_config(S, emb))  # type: ignore[arg-type]
     for key, topic, summary in [
         ("a", "Cholesterol result", "LDL cholesterol of 4.2 mmol/L reviewed; slightly high."),

@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import jwt
@@ -37,13 +37,16 @@ class OidcVerifier:
         self,
         *,
         issuer: str,
-        audience: str,
+        audience: str | Sequence[str],
         key_resolver: Callable[[str], Any] | None = None,
     ) -> None:
-        if not issuer or not audience:
+        # Each client (Streamlit's web app, the React single-page app) is its own Auth0
+        # application, and an ID token's audience is the client that asked for it.
+        audiences = [audience] if isinstance(audience, str) else list(audience)
+        self.audience = [a for a in audiences if a]
+        if not issuer or not self.audience:
             raise ValueError("OIDC_ISSUER and OIDC_CLIENT_ID are required when AUTH_MODE=oidc")
         self.issuer = issuer if issuer.endswith("/") else issuer + "/"
-        self.audience = audience
         self._jwks = jwt.PyJWKClient(
             self.issuer + ".well-known/jwks.json", cache_keys=True, lifespan=3600
         )

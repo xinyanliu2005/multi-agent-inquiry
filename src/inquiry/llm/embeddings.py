@@ -26,10 +26,21 @@ def _unit(v: list[float]) -> list[float]:
 
 
 class GeminiEmbeddings(Embeddings):
-    def __init__(self, *, api_key: str, model: str, dims: int) -> None:
-        self._client = genai.Client(api_key=api_key)
+    def __init__(self, *, model: str, dims: int, **client_args: Any) -> None:
+        """`client_args` go to `genai.Client`: `api_key=...` for the Gemini API, or
+        `vertexai=True, project=..., location=...` for Vertex AI (same model, same
+        vectors, so the 0.77 cutoff carries over; see Settings.genai_client_args)."""
+        self._client = genai.Client(**client_args)
         self._model = model
         self._dims = dims
+
+    @classmethod
+    def from_settings(cls, settings: Any) -> GeminiEmbeddings:
+        return cls(
+            model=settings.embedding_model,
+            dims=settings.embedding_dims,
+            **settings.genai_client_args(),
+        )
 
     def _config(self, task: str) -> types.EmbedContentConfig:
         return types.EmbedContentConfig(task_type=task, output_dimensionality=self._dims)

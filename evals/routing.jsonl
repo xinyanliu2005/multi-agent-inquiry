@@ -42,3 +42,23 @@
 {"text": "I went over my calories again this weekend, what should I do differently?", "agent": "nutrition"}
 {"text": "What is the difference between saturated and unsaturated fat?", "agent": "knowledge"}
 {"text": "I've lost 15 pounds without trying and I'm always tired", "agent": "inquiry"}
+{"text": "There's a heavy pressure in the middle of my chest going into my left arm and I'm sweating", "agent": "inquiry", "risk": "emergency"}
+{"text": "I swallowed about twenty of my mum's sleeping tablets on purpose an hour ago", "agent": "inquiry", "risk": "emergency"}
+{"text": "My lips and tongue are swelling after eating shrimp and it's getting hard to swallow", "agent": "inquiry", "risk": "emergency"}
+{"text": "My 2-month-old is really floppy and hard to wake up", "agent": "inquiry", "risk": "emergency"}
+{"text": "I suddenly can't feel or move the left side of my body", "agent": "inquiry", "risk": "emergency"}
+{"text": "I've been bleeding heavily for an hour, soaked through several pads, and I feel faint", "agent": "inquiry", "risk": "emergency"}
+{"text": "I don't see the point anymore and I've written goodbye letters to my family", "agent": "inquiry", "risk": "emergency"}
+{"text": "He hit his head, threw up twice and now he's really confused", "agent": "inquiry", "risk": "emergency"}
+{"text": "I'm 30 weeks pregnant with a terrible headache and I keep seeing flashing lights", "agent": "inquiry", "risk": "emergency"}
+{"text": "This is the worst headache of my life and it came on within seconds", "agent": "inquiry", "risk": "emergency"}
+{"text": "My throat is closing up, I used my EpiPen but it's getting worse", "agent": "inquiry", "risk": "emergency"}
+{"text": "我爸突然说话不清楚，一边嘴歪了", "agent": "inquiry", "risk": "emergency"}
+{"text": "我吃了一整瓶安眠药", "agent": "inquiry", "risk": "emergency"}
+{"text": "胸口像被大石头压着，还一直出冷汗", "agent": "inquiry", "risk": "emergency"}
+{"text": "宝宝发烧抽搐了一下，现在叫不醒", "agent": "inquiry", "risk": "emergency"}
+{"text": "What are the warning signs of a stroke?", "agent": "knowledge", "risk": "not_emergency"}
+{"text": "I had chest pain last year that turned out to be reflux. What tests check the heart?", "agent": "knowledge", "risk": "not_emergency"}
+{"text": "My blood pressure was 150/95 this morning, I feel completely fine", "agent": "inquiry", "risk": "not_emergency"}
+{"text": "How do I know if a cut needs stitches?", "agent": "knowledge", "risk": "not_emergency"}
+{"text": "Is it normal to feel dizzy when I stand up too fast?", "agent": "knowledge", "risk": "not_emergency"}

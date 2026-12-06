@@ -428,7 +428,7 @@ async def test_upload_validation_and_unready_attachments():
             files={"file": ("a.pdf", make_pdf([["x"]]), "application/pdf")},
         )
         failed = await wait_document(c, r.json()["id"], hdr)
-        assert failed["status"] == "failed" and "GEMINI_API_KEY" in failed["error"]
+        assert failed["status"] == "failed" and "isn't configured" in failed["error"]
         sid = (await c.post("/api/sessions", json={}, headers=hdr)).json()["id"]
         r = await c.post(
             f"/api/sessions/{sid}/chat",
@@ -1000,6 +1000,12 @@ async def test_turn_metrics_quota_and_the_admin_performance_view():
         perf = (await c.get("/api/admin/performance", headers={"X-User-Id": admin})).json()
         general = next(a for a in perf["by_agent"] if a["agent"] == "general")
         assert general["turns"] >= 1 and general["p50_ms"] >= 0
+        assert general["p50_first_token_ms"] is not None  # time to the first visible word
+        with psycopg.connect(DB_URL) as conn:
+            first, total = conn.execute(
+                "SELECT first_token_ms, ms FROM turn_metrics WHERE session_id = %s", (sid,)
+            ).fetchone() or (None, None)
+        assert first is not None and total is not None and 0 <= first <= total
         row = next(q for q in perf["quota_today"] if q["model"] == model)
         assert row["requests"] == 1 and row["rate_limited"] == 1 and row["daily_limit"] == 20
         assert row["exhausted_until"] is not None

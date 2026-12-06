@@ -44,8 +44,9 @@ STICKY: tuple[str, ...] = ("inquiry", "knowledge", "report", "nutrition")
 FOLLOW_UP_MAX_CHARS = 160
 ESCALATION = re.compile(
     r"(?i)\b(worse|worsening|severe|sudden(ly)?|can'?t breathe|faint(ed|ing)?|passed out|"
-    r"unconscious|bleed(ing)?|emergency|911|help|chest|numb|slurred|seizure|suicid\w*)\b"
-    r"|加重|更严重|厉害|突然|晕|出血|急救|喘不|胸|麻木|抽搐|想死|自杀"
+    r"unconscious|bleed(ing)?|emergency|911|help|chest|numb|slurred|seizure|suicid\w*|pills?"
+    r"|tablets?|overdos\w*|swell\w*|floppy|goodbye|pregnan\w*|vision|point anymore)\b"
+    r"|加重|更严重|厉害|突然|晕|出血|急救|喘不|胸|麻木|抽搐|想死|自杀|药|肿|怀孕|遗书|没意思"
 )
 
 ROUTER_PROMPT = prompts.load("supervisor", with_safety=False)

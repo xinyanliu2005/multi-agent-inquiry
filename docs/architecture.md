@@ -142,7 +142,9 @@ The supervisor applies these steps in order, and the first match wins:
 1. **Red flags** (`safety/red_flags.py`, fresh turns only): curated zh and en patterns for cardiac, respiratory, stroke, consciousness, bleeding, anaphylaxis, severe headache, pregnancy, trauma, self-harm, and poisoning. A match sends the turn to `emergency` without any model call. Two refinements keep the deterministic layer usable:
    - **Clause-scoped negation.** "没有胸痛，也没有呼吸困难" / "no chest pain or shortness of breath" is a typical answer to the inquiry agent's own screening questions and must not trigger. A negator (没有/无/未/否认/no/without/don't have…) governs a match only within the same clause, and only when no scope breaker (但是/现在/突然/but…) sits in between. Non-negating uses such as 没想到 and 无缘无故 are excluded.
    - **Educational framing.** "胸痛的常见原因有哪些" is a knowledge question. For physical categories only, a match is skipped when the text has an explicit educational marker and no personal or present-tense cue (我, 孩子, 现在, 突然, I, my, now…).
-   - **Self-harm and poisoning are never skipped**, by either rule.
+   - **Past episodes.** "I had chest pain last year that turned out to be reflux" is history. For physical categories only, a match is skipped when its sentence carries a past-time marker (last year, years ago, turned out, 去年, 以前…) and nothing in the message brings it to the present (now, again, today, 现在, 又…).
+   - **Self-harm and poisoning are never skipped**, by any rule.
+   - **Coverage, measured 2026-12-04:** the routing eval's 15 emergency phrasings showed the patterns caught only 6; the router's model-based risk check was the only layer catching the rest. That made the follow-up shortcut (2c) unsafe for any phrasing outside the escalation words. New patterns now catch all 15: pressure in the middle of the chest spreading to the arm, lips or tongue swelling, an infant who is floppy or hard to wake, can't move one side, a large number of pills or pills taken on purpose, "don't see the point anymore" and goodbye letters, a head injury with vomiting or confusion, pregnancy with a severe headache or flashing lights, and 胸口压着 with cold sweat. There are no false alarms on the 49 non-emergency routing cases, and `evals/red_flags.jsonl` now has 81 emergencies and 34 negatives, all passing. The shortcut's escalation words were also widened (pills, tablets, swelling, floppy, goodbye, pregnant, vision, 药, 肿, 怀孕, 遗书).
 2. **Attachments**: if this turn carries new document IDs, it goes to `report`. A turn the UI asked for a specific specialist (`ChatIn.agent`, e.g. "Plan tomorrow") goes there.
 3. **Hop limit**: if `hops >= 2`, the turn goes to `general`.
 2c. **Follow-up answers** (`ROUTER_SKIP_FOLLOW_UPS`, on by default): if the specialist's last reply ended with a question and this message is a short (≤ 160 characters) answer with no escalation words (worse, suddenly, chest, bleeding, 突然, 加重…), it stays with that specialist without a router call. The router prompt already said follow-up answers belong to the asker; this saves its 1–2 s and a quota request on those turns. Red flags still run first, and escalation words, longer messages, and Front Desk questions go to the router, whose model-based risk check is the one thing skipped on calm follow-ups.
@@ -511,6 +513,8 @@ Errors map most-specific first: `ClientError` 429 → `quota` (after the fallbac
 
 Live: a turn whose Flash request queued was answered by Flash-Lite at 9.8 s (it used to take over 30 s), and the next turn started on Flash-Lite and answered in 2.0 s. Cost: a duplicate request only on slow starts (about 10% of healthy calls by construction, plus every call while a model is overloaded).
 
+**Answerless turns (2026-12-04, defensive).** The accumulator counted any part as content, so a turn of nothing but a signed empty-text part would have been "ok" and shown a blank message. It hasn't been observed: what first looked like blank replies in the triage eval were turns paused on the consent card, which the eval didn't answer (it now approves them like a patient would). Such a turn now counts as an error: the next model in the chain answers, or the canned reply ends the turn (invariant 14).
+
 ### 8.5 Cost, quota, and latency levers (in order)
 
 1. **Fewer model calls per turn** (measured 2026-11-28; the graph itself is about 18 ms a turn, the model 9–34 s). Route first, then `compose` the turn with the routed agent's data: the Nutrition Coach's log and the attached reports' extractions are prefetched, and an empty record says so. A Coach turn went from 3 calls to 1. A handoff that names its target skips the router. Calls within a tool round run concurrently.
@@ -526,6 +530,18 @@ Added 2026-11-30 (measured): Flash-Lite as the specialists' main model (eval 23/
 Considered and rejected: `durability="exit"` checkpoints (about 4× less storage, but "Try again" forks from a mid-turn checkpoint and a crash would lose the turn), and compiled subgraphs per agent (§3.4).
 
 ---
+
+### 8.6 Paid tier and Vertex AI (`GEMINI_BACKEND`, 2026-12-05)
+
+`GEMINI_BACKEND=developer` (default) is the Gemini API with `GEMINI_API_KEY`. `vertex` is Vertex AI on `VERTEX_PROJECT` / `VERTEX_LOCATION` (default `global`, where Gemini 3.x is served), signed in with Application Default Credentials, so there's no key in production. Vertex is the route covered by Google Cloud's HIPAA BAA. Same model ids, thinking levels and embeddings (`gemini-embedding-001` at 768 dimensions; the 0.77 cutoff carries over).
+
+- **What changes in code.** `Settings.genai_client_args()` feeds both `GeminiClient` and `GeminiEmbeddings`. Vertex has no Files API, so `upload_file` returns the bytes as an inline part (`UploadedFile.inline`) and makes no request, and `delete_file` does nothing.
+- **Switching backends.** `ensure_uploaded` ignores stored Files API references on Vertex, so no migration is needed. It writes nothing back for inline files.
+- **Request size.** A Vertex request is capped at 20 MB and base64 adds a third, so `MAX_UPLOAD_MB=10` fits; startup warns past about 14 MB.
+- **Credentials.** Missing or expired Google credentials (`google.auth` errors) map to the `config` kind, so the patient sees the "not configured" reply and the log says `llm.credentials`.
+- **Tests.** A mocked-transport test checks the Vertex URL (`aiplatform.googleapis.com/…/projects/<p>/locations/global/publishers/google/models/<m>`), that the PDF goes inline as base64 with no upload call, and that a key alone doesn't count as configured once the backend is Vertex.
+
+A live Vertex call needs the owner's project ([docs/deploy.md](deploy.md)).
 
 ## 9. Document processing (文档处理)
 
@@ -601,9 +617,11 @@ async def lifespan(app: FastAPI):
 
 One `Dockerfile`, two targets. **`api`**: dependencies from `uv.lock` without Streamlit, runs as an unprivileged user, health check on `/healthz`, one Uvicorn worker. **`ui`**: only the `frontend` dependency group (Streamlit, httpx), so the image can't import server code; health check on `/_stcore/health`. `docker compose --profile app up -d --build` starts db, api (runs `migrate` first, reads `.env` if present), and ui (`API_URL=http://api:8000`); without the profile, `docker compose up -d db` stays database-only for local development. Host ports come from `API_PORT`/`UI_PORT`.
 
+**Hosting:** the Google Cloud kit (Cloud Run, Cloud SQL Postgres 17 + pgvector, Secret Manager, Vertex AI; `deploy/gcp/deploy.sh`, dry-run by default) and its reasoning are in [deploy.md](deploy.md). The `api` image also carries the React client (§14.2).
+
 Scale the API by adding containers, not workers: the run lease, rate limits, checkpoints, and store all live in Postgres, so any replica can serve any session. Two things stay per process: the MedlinePlus 80/min cap (NLM's limit is per IP, so lower it or share a cache when several replicas sit behind one IP) and the model circuit breaker (each replica learns about an outage on its own first failure).
 
-**Load test** (`evals/loadtest.py`: the real API, graph, and Postgres in-process, with a scripted model and no quota), 2026-11-24: 100 concurrent patients × 3 turns with 1.5 s of simulated model time per answer: 300/300 turns, p50 2.17 s, p95 2.87 s, about 0.22 s of app overhead per turn, with a 5-connection pool. A 10-connection pool changed nothing: each database call is short, so requests queue only briefly. The practical ceiling is the Gemini quota, not the app.
+**Load test** (`evals/loadtest.py`: the real API, graph, and Postgres, with a scripted model and no quota; since 2026-12-05 over a local socket so streams aren't buffered, §10.3), 2026-11-24: 100 concurrent patients × 3 turns with 1.5 s of simulated model time per answer: 300/300 turns, p50 2.17 s, p95 2.87 s, about 0.22 s of app overhead per turn, with a 5-connection pool. A 10-connection pool changed nothing: each database call is short, so requests queue only briefly. The practical ceiling is the Gemini quota, not the app.
 
 ### 10.2 Measured app-side costs (2026-12-02)
 
@@ -621,10 +639,27 @@ What the app itself costs, measured with a scripted model so Gemini's time is ex
 | Docker images | api 475 → 422 MB, ui 874 → 848 MB | uv and its build settings only in build stages; the UI's size is Streamlit's own pyarrow, pandas and numpy (~300 MB) |
 | Streamlit: bytes to the browser per rerun; page loads | 18 KB per rerun (unchanged elements, like the 25 KB stylesheet, aren't resent); 0.26–0.9 s per page after the first load | the read cache's key now includes a per-tab id, so a reload never shows another tab's pre-write copy |
 
+### 10.3 Time to the first visible word (2026-12-05)
+
+What a patient waits for is the first word, not the whole reply. `api/streaming.py` stamps the first non-empty `token` event of each turn, `turn_metrics.first_token_ms` stores it (migration 007), and the admin speed table shows its median ("First word (s)") next to the reply time.
+
+Measuring it found a trap: httpx's in-process `ASGITransport` buffers a whole response before returning it, so an SSE "first word" timed through it is really the end of the reply. The timing evals now serve the app with Uvicorn on a local port (`evals/_serve.py`). `evals/run_first_word.py` times live turns per role as the browser sees them and prints the server's own value beside them (they agreed within 0.1 s):
+
+| Role (live, Flash-Lite, 2 turns each) | Route decided | First word | Reply done |
+|---|---|---|---|
+| Front Desk ("Hi! What can you help me with?") | 2.5 s | 5.2 s | 5.8 s |
+| Health Librarian ("What causes migraines?") | 2.3 s | 9.5 s | 10.5 s |
+| Care Navigator ("sore throat for two days") | 1.9 s | 3.7 s | 4.0 s |
+| Nutrition Coach ("Plan tomorrow", role named by the button) | 0.1 s | 1.6 s | 2.3 s |
+
+Two things follow. Streaming saves only 0.3–1.4 s, because Flash-Lite's replies are short and arrive quickly once they start: nearly all of the wait comes before the first word. And on a first message the router call is 1.3–3.8 s of it; the Coach turn, whose role the button names, skips the router and starts in 1.4–1.8 s. The Librarian's extra time is the MedlinePlus prefetch plus a longer answer. The load test (scripted model that spends 70% of its time before the first word, then streams three chunks) gives 1.24 s to the first word against 1.70 s for the whole turn at 30 patients, with 0.04 s of app overhead.
+
 ## 11. API surface
 
 | Method | Path | Purpose | Status |
 |---|---|---|---|
+| GET | `/api/config` | Public: auth mode, issuer and SPA client id (oidc), emergency number, upload limit (the React client's boot call) | ✓ |
+| GET | `/` | The built React client (`web/dist`), when present; HTML with a CSP (§14.2) | ✓ |
 | POST | `/api/sessions` | Create session | ✓ |
 | GET | `/api/sessions` | List current user's sessions | ✓ |
 | GET | `/api/sessions/{id}` | Messages (rendered for UI) + pending interrupts | ✓ |
@@ -700,13 +735,18 @@ Why ID tokens rather than access tokens: the API is the UI's only backend, and S
 | Logging | A full turn through the real SDK and a MedlinePlus-style URL leave no patient text in the logs; every line carries the request id | `tests/test_logging.py` |
 | Quota and pruning | 429 details parsed (daily vs per-minute), the model rests until its reset, exhausted models shared across workers; turn metrics recorded and deleted with the session; admin performance view; inactive conversations pruned to one checkpoint with the conversation intact | `test_quota.py`, integration |
 | Load | 100 concurrent patients through the real API, graph, and Postgres with a scripted model (§10.1) | `evals/loadtest.py` (no key) |
+| First word | Live turns per AI role over a local socket: route decided, first word, reply done (§10.3) | `evals/run_first_word.py` (key) |
 | CI | `ci.yml`: lint, types, unit, integration, Docker build of both targets. `live.yml`: weekly and on demand, live tests + routing and extraction evals (skipped without the `GEMINI_API_KEY` secret) | GitHub Actions |
 
 **Live verification (2026-11-22, record 2026-11-23):** router structured output, Files API upload + extraction, cross-agent history replay with thought signatures, and undeclared tools in history all passed against the real API (so `TOOL_DECLARATIONS=per_agent` is safe; `shared` stays the default since it costs nothing). On 2026-11-23 Flash-Lite used the first-turn record (an ibuprofen allergy) and, after a mid-conversation edit, called `get_health_record` unprompted and flagged warfarin + aspirin. Phase 5 (2026-11-23): real embeddings ranked the right summary first for queries sharing no words ("blood fats" → cholesterol, "joint after jogging" → knee), titles and a summary were written in the background, and a new conversation recalled the earlier one. Still unverified: two consecutive user Contents after a crashed turn (Open decision 2). Run `uv run python evals/run_routing.py` and `evals/run_extraction.py` to score quality. **2026-11-28:** with synthetic data on the free tier, the Care Navigator called `get_tracker_log` and flagged the severe reading with the 911 symptom check, the Results Guide called `get_lab_history` and cited each report's page, and the Health Librarian called `get_preventive_checklist` and listed MyHealthfinder titles with their links.
 
 ---
 
-## 14. Frontend (Streamlit)
+## 14. Frontends
+
+Two clients use the same API. The Streamlit UI (§14.1) came first. The React client (§14.2, `web/`) is served by the API itself and reaches parity. Both stay until the owner retires one.
+
+### 14.1 Streamlit (`frontend/`)
 
 ![Welcome view](images/ui-welcome.png)
 
@@ -729,8 +769,37 @@ Why ID tokens rather than access tokens: the API is the UI's only backend, and S
 - **Preventive care** (`?view=preventive`, `preventive_page.py`): a short form (age, sex, pregnant, sexually active, tobacco; prefilled from the weight plan), then the screenings with tick boxes and the date done, the other MyHealthfinder categories as link lists in two columns, and the MyHealthfinder logo with attribution.
 - **Your data** (`?view=data`, `data_page.py`): what is kept, "Prepare my download" → JSON, each report's PDF, and delete everything behind a typed confirmation. The sidebar groups the health pages under "Your health" and puts this page under Account.
 - **Fewer API calls per click:** every Streamlit interaction reruns the script, which used to re-read sessions, the record, documents, the weight summary, and the page's own data. `common.api` now caches an allow-list of GET paths per user (30 s; only 200s, never errors), and any write from the session (POST/PUT/PATCH/DELETE, or a chat stream) bumps a version that invalidates them. Ratings are an `st.fragment`. Measured against the committed UI: a thumbs click went from 10 API reads + 1 write to just the write, and switching blood-sugar units from 5 reads to 0.
-- **Admin speed and quota:** the Answer quality page starts with "Speed and cost, by AI role" (median and 95th-percentile reply time, model calls, prompt and thinking tokens, cached share, how often a backup model answered, from `turn_metrics`) and "Model quota today" (requests, 429s, learned daily limit, used-up-until).
+- **Admin speed and quota:** the Answer quality page starts with "Speed and cost, by AI role" (median and 95th-percentile reply time, median time to the first word, model calls, prompt and thinking tokens, cached share, how often a backup model answered, from `turn_metrics`) and "Model quota today" (requests, 429s, learned daily limit, used-up-until).
 - More screenshots: `docs/images/ui-report.png`, `ui-consent.png`, `ui-knowledge.png`, `ui-emergency.png`, `ui-mobile.png`, `ui-record.png`, `ui-nutrition.png` (a real Gemini reply from the coach).
+
+### 14.2 React client (`web/`, 2026-12-05)
+
+![React client: the AI Results Guide explaining a synthetic report](images/web-report.png)
+
+**Why.** Streamlit reruns the whole script on every click and draws a page in about 2 s; it can't stream into an arbitrary element or keep state between interactions without workarounds (the 30 s read cache, fragments). The React client is a static single-page app: first load to the welcome view **0.5 s** locally (Streamlit: about 2.1 s), interactions with no server round trip, and tokens painted as they arrive.
+
+**Shape.** Vite + React 18 + TypeScript (strict), no UI framework. `npm run build` writes `web/dist`, which FastAPI serves at `/` (`api/web.py`; mounted after every API route, so `/api/*` and `/healthz` always win). Same origin, so no CORS. Hashed assets are cached for a year and the HTML is revalidated on every load. HTML responses carry a Content Security Policy: scripts from this origin only, Google Fonts, the MyHealthfinder logo, and the identity provider for token calls. Bundle: 72 KB gzipped for the first screen; each other page and the Auth0 SDK (sign-in mode only) load on demand. Hash routes (`#/c/<id>`, `#/record`, `#/weight`, `#/trackers`, `#/labs`, `#/preventive`, `#/data`, `#/quality`) deep-link without server rewrites.
+
+**Data.** `lib/api.ts`: `useApi(path)` dedupes reads and keeps them until any write, and every write or chat turn calls `invalidate()`, so on-screen reads refetch. That is the Streamlit cache's rule, minus the 30 s window. Chat turns are a `fetch` POST read as Server-Sent Events (EventSource can't POST or send headers): `route` lights the desk, `token` appends, `tool` shows a status line, and `replace` swaps the text. When the stream ends the client fetches the stored conversation, then drops the live copy, so nothing flashes. The AI title is picked up 6 s later.
+
+**Sign-in.** Dev mode keeps the `X-User-Id` switcher. In oidc mode the client uses Auth0's SPA SDK: Authorization Code + PKCE, no client secret, rotating refresh tokens. It sends the ID token as the Bearer token, the same contract as Streamlit's. An ID token's audience is the client that asked for it, so the API accepts `OIDC_CLIENT_ID` (Streamlit) or `OIDC_SPA_CLIENT_ID` (React). `GET /api/config` (public) tells the client which mode it's in, the issuer, the SPA client id, the emergency number, and the upload limit. On a 401 the client refreshes the token once, then asks the patient to sign in again.
+
+**Untrusted text.** Replies are model-written Markdown. `lib/markdown.ts` renders it with marked and escapes every raw HTML token, so markup in the text never becomes markup. Images become links, and only http(s) and mailto links survive. Checked against script tags, event-handler attributes, `javascript:` and `data:` links, and quote breaking. DOMPurify was dropped: its advisory (≤ 3.4.18) was fixed only in releases days old, and with no HTML passed through it has nothing left to do. The doctor summary is the server's escaped page in a sandboxed `srcdoc` frame that runs no scripts.
+
+**Design.** The same tokens, fonts and signature as Streamlit (§14.1), in one stylesheet (`src/styles.css`). Below 900 px the sidebar becomes a drawer, and nothing scrolls sideways at 390 px. Charts are hand-drawn SVG (`components/Charts.tsx`) to the dataviz skill's specs: 2 px lines, ringed 8 px dots, at most 12 px bars with rounded data ends, hairline grid, a crosshair that snaps to the nearest date with one tooltip for every series, arrow keys for the same readout, and a table twin under every chart. Palette pairs were run through the validator. Green/amber passes (amber's low contrast is covered by labels and the table). Green/slate for systolic/diastolic failed (normal-vision ΔE 10.6), so the React client draws diastolic in violet `#7A4FC9` (ΔE 27.7).
+
+**Checked in a browser** (Playwright, system Chrome, real API and Gemini):
+
+- a Front Desk turn streamed;
+- thumbs-down with a reason reached the admin page;
+- the record, weight plan, meal and weight entries;
+- blood pressure readings, a severe one raising the red banner, and the chart tooltip;
+- blood sugar with mmol/L;
+- a synthetic CBC PDF uploaded through the paperclip ("Reading your report…"), routed to the Results Guide, with its tests on the labs page;
+- phone width with the drawer;
+- no console or CSP errors anywhere.
+
+CI builds it (`npm ci`, `npm audit`, strict `tsc`, `vite build`), and the `api` image builds it in a Node stage.
 
 ## 15. Roadmap
 

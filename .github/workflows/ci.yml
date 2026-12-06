@@ -34,6 +34,23 @@ jobs:
       - name: integration tests (Postgres)
         run: uv run pytest -m integration
 
+  web:
+    # The React client (web/): pinned dependencies, strict types, a production build.
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm audit --audit-level=moderate
+      - run: npm run build  # tsc -b (strict) + vite build
+
   docker:
     # Builds both images: catches packaging gaps (a dependency that only arrives
     # indirectly in dev) that the test job can't see.

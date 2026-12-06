@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import io
 import json
 from datetime import UTC, datetime, timedelta
@@ -157,7 +158,7 @@ async def test_llm_errors_become_friendly_failures(fake_llm: FakeLLM, docs, stor
     fake_llm.extractions.append(LLMError("config", "no key"))
     await process_document(doc.id, "u1", repo=docs, store=store, llm=fake_llm, settings=settings)
     assert docs.rows[doc.id].status == "failed"
-    assert "GEMINI_API_KEY" in (docs.rows[doc.id].error or "")
+    assert "isn't configured" in (docs.rows[doc.id].error or "")
 
 
 async def test_ensure_uploaded_reuses_fresh_and_refreshes_expired(fake_llm: FakeLLM, docs):
@@ -178,6 +179,26 @@ async def test_ensure_uploaded_reuses_fresh_and_refreshes_expired(fake_llm: Fake
     )  # near expiry
     renewed = await ensure_uploaded(docs.rows[doc.id], docs, fake_llm)
     assert renewed.name == "files/f1" and docs.rows[doc.id].file_name == "files/f1"
+
+
+async def test_on_vertex_the_pdf_goes_inline_and_old_files_api_refs_are_ignored(
+    fake_llm: FakeLLM, docs
+):
+    """Vertex AI has no Files API. A reference left from the Gemini API (before switching
+    backends) would 404 there, so the stored bytes are sent inline instead, and nothing
+    is written back to the documents row."""
+    doc = await _doc(docs)
+    await docs.set_file(
+        doc.id,
+        uri="https://fake.example/files/old",
+        name="files/old",
+        expires_at=datetime.now(UTC) + timedelta(hours=20),
+    )
+    fake_llm.files_api = False
+    sent = await ensure_uploaded(docs.rows[doc.id], docs, fake_llm)
+    assert sent.data == docs.rows[doc.id].content and sent.name == ""
+    assert sent.part() == {"inline_data": {"data": sent.data, "mime_type": "application/pdf"}}
+    assert docs.rows[doc.id].file_name == "files/old"  # untouched
 
 
 # --- report tools in the graph ----------------------------------------------------------
@@ -346,6 +367,89 @@ async def test_upload_file_uses_resumable_protocol():
     assert f.expires_at is not None and f.expires_at.year == 2026
     assert f.part() == {"file_data": {"file_uri": f.uri, "mime_type": "application/pdf"}}
     assert "upload" in seen[0][0] and seen[-1][0].startswith("https://upload.example/s1")
+
+
+async def test_vertex_backend_targets_the_project_and_sends_pdfs_inline():
+    from google.oauth2.credentials import Credentials
+
+    from inquiry.config import Settings
+
+    seen: list[tuple[str, dict]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((str(request.url), json.loads(request.content)))
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {"role": "model", "parts": [{"text": "Normal (p. 1)."}]},
+                        "finishReason": "STOP",
+                    }
+                ]
+            },
+        )
+
+    s = Settings(_env_file=None, gemini_backend="vertex", vertex_project="demo-project")  # type: ignore[call-arg]
+    assert s.llm_configured and s.genai_client_args() == {
+        "vertexai": True,
+        "project": "demo-project",
+        "location": "global",
+    }
+    assert not GeminiClient.from_settings(s).files_api
+    # A key alone doesn't count once the backend is Vertex (no silent fallback to it).
+    keyed = Settings(_env_file=None, gemini_backend="vertex", gemini_api_key="k")  # type: ignore[call-arg]
+    assert not keyed.llm_configured and not GeminiClient.from_settings(keyed).configured
+
+    client = GeminiClient(
+        api_key=None,
+        vertex_project="demo-project",
+        vertex_credentials=Credentials(token="t"),
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        retry_attempts=1,
+    )
+    assert client.configured and not client.files_api
+    pdf = b"%PDF-1.4 synthetic"
+    up = await client.upload_file(data=pdf, mime_type="application/pdf", display_name="report-x")
+    assert seen == []  # no upload request: there is no Files API on Vertex
+    text = await client.generate_text(
+        label="t",
+        model="gemini-3.5-flash-lite",
+        system="s",
+        contents=[{"role": "user", "parts": [up.part(), {"text": "q"}]}],
+        thinking="low",
+    )
+    assert text == "Normal (p. 1)."
+    url, body = seen[0]
+    assert (
+        url.startswith("https://aiplatform.googleapis.com/")
+        and "/projects/demo-project/locations/global/publishers/google/models/" in url
+    )
+    inline = body["contents"][0]["parts"][0]["inlineData"]
+    assert base64.b64decode(inline["data"]) == pdf
+    await client.delete_file(up.name)  # nothing to delete
+    assert len(seen) == 1
+
+
+async def test_vertex_without_usable_credentials_is_a_config_error():
+    from google.oauth2.credentials import Credentials
+
+    client = GeminiClient(
+        api_key=None,
+        vertex_project="demo-project",
+        vertex_credentials=Credentials(token=None),  # can't refresh: like a missing ADC
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(500))),
+        retry_attempts=1,
+    )
+    with pytest.raises(LLMError) as ei:
+        await client.generate_text(
+            label="t",
+            model="m",
+            system="s",
+            contents=[{"role": "user", "parts": [{"text": "q"}]}],
+            thinking="low",
+        )
+    assert ei.value.kind == "config"
 
 
 async def test_generate_text_and_blocked_detection():

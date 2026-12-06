@@ -39,6 +39,7 @@ from typing import Any
 from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.store.memory import InMemoryStore
+from langgraph.types import Command
 from pydantic import BaseModel, Field
 
 from inquiry.config import Settings, get_settings
@@ -231,6 +232,12 @@ async def run_case(
     started = time.perf_counter()
     payload: Any = {"turn_input": turn}
     state = await graph.ainvoke(payload, cfg, context=ctx)
+    # A consent card (save_patient_info) pauses the turn until the patient answers; approve
+    # it as a patient would, so the reply after it is what gets graded.
+    consents = 0
+    while (await graph.aget_state(cfg)).interrupts and consents < 5:
+        consents += 1
+        state = await graph.ainvoke(Command(resume=True), cfg, context=ctx)
     seconds = time.perf_counter() - started
     *_, meta = turn_slice(state)
     usage = [m.get("usage", {}) for m in meta if m["kind"] == "model"]
@@ -243,6 +250,7 @@ async def run_case(
         "output_tokens": sum(u.get("out", 0) for u in usage),
         "thinking_tokens": sum(u.get("thoughts", 0) for u in usage),
         "prompt_tokens": sum(u.get("prompt", 0) for u in usage),
+        "consents": consents,
     }
     if meta[-1]["kind"] != "model":
         return out | {"status": "unavailable", "error": meta[-1].get("error", meta[-1]["kind"])}

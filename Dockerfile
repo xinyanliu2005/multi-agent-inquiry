@@ -1,5 +1,6 @@
 # syntax=docker/dockerfile:1
-# Two images from one file:  --target api  (FastAPI + graph)   --target ui  (Streamlit)
+# Two images from one file:  --target api  (FastAPI + graph + the React client at /)
+#                             --target ui   (Streamlit)
 # Dependencies come from uv.lock (--locked), so images match CI and local dev. uv runs in
 # build stages only; the final images get the finished virtualenv and the source, not the
 # uv binary or its caches.
@@ -14,6 +15,14 @@ COPY --from=ghcr.io/astral-sh/uv:0.13.9 /uv /usr/local/bin/uv
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
 COPY pyproject.toml uv.lock README.md ./
 
+# --- React client: built here, served by the API at "/" (src/inquiry/api/web.py) --------
+FROM node:22-bookworm-slim AS web-build
+WORKDIR /web
+COPY web/package.json web/package-lock.json ./
+RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
+COPY web/ ./
+RUN npm run build
+
 # --- API: no Streamlit --------------------------------------------------------------
 FROM build AS api-build
 RUN --mount=type=cache,target=/root/.cache/uv uv sync --locked --no-dev --no-install-project
@@ -24,6 +33,7 @@ FROM base AS api
 COPY --from=api-build /app/.venv /app/.venv
 COPY src ./src
 COPY migrations ./migrations
+COPY --from=web-build /web/dist ./web/dist
 USER app
 EXPOSE 8000
 HEALTHCHECK --interval=10s --timeout=3s --start-period=20s --retries=5 \

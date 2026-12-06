@@ -42,6 +42,10 @@ class AgentConfig:
     # If set, the agent's first model call in a turn MUST call one of these tools
     # (Gemini function-calling mode ANY), e.g. look something up before answering.
     must_start_with: tuple[str, ...] = ()
+    # Tools withheld from the agent's first call when compose already prefetched its data
+    # (Gemini mode VALIDATED: answer in text or call any other declared tool), so it can't
+    # spend a round trip re-running the lookup it was given.
+    prefetch_excludes: tuple[str, ...] = ()
     declarations: tuple[dict[str, Any], ...] = field(init=False)
 
     def __post_init__(self) -> None:
@@ -123,7 +127,7 @@ def add_agent(
         writer = runtime.stream_writer
         user_text = last_user_text(state.get("message_meta", []))
         over_budget = state.get("tool_rounds", 0) >= settings.max_tool_rounds
-        tool_mode: Literal["AUTO", "NONE", "ANY"] = "NONE" if over_budget else "AUTO"
+        tool_mode: Literal["AUTO", "NONE", "ANY", "VALIDATED"] = "NONE" if over_budget else "AUTO"
         allowed: tuple[str, ...] = ()
         # A forced first lookup is pointless when compose already put this agent's data in
         # the patient's turn (prefetch): the first call can answer straight away.
@@ -134,6 +138,14 @@ def add_agent(
             and not acted_this_turn(state, cfg.name)
         ):
             tool_mode, allowed = "ANY", cfg.must_start_with
+        elif (
+            cfg.prefetch_excludes
+            and not over_budget
+            and state.get("prefetched") == cfg.name
+            and not acted_this_turn(state, cfg.name)
+        ):
+            tool_mode = "VALIDATED"
+            allowed = tuple(d["name"] for d in declared if d["name"] not in cfg.prefetch_excludes)
 
         def canned(kind: str, event: str, detail: str) -> dict[str, Any]:
             text = templates.fallback(

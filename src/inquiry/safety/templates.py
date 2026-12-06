@@ -77,14 +77,14 @@ _FALLBACK = {
         "for professional advice.",
     ),
     "quota": (
-        "抱歉，AI 服务当前请求量已达上限（免费额度），请稍后再试。如有紧急情况，请拨打 {emergency}。",
-        "Sorry, the AI service has reached its usage limit (free tier). Please try again "
-        "later. In an emergency, call {emergency}.",
+        "抱歉，AI 服务当前请求量已达上限，请稍后再试。如有紧急情况，请拨打 {emergency}。",
+        "Sorry, the AI service has reached its usage limit. Please try again later. In an "
+        "emergency, call {emergency}.",
     ),
     "config": (
-        "AI 服务尚未配置（缺少 GEMINI_API_KEY），请联系管理员。如有紧急情况，请拨打 {emergency}。",
-        "The AI service is not configured (GEMINI_API_KEY is missing). Please contact the "
-        "administrator. In an emergency, call {emergency}.",
+        "AI 服务尚未配置，请联系管理员。如有紧急情况，请拨打 {emergency}。",
+        "The AI service is not configured yet. Please contact the administrator. In an "
+        "emergency, call {emergency}.",
     ),
     "unavailable": (
         "抱歉，AI 服务暂时不可用，请稍后再试。如有紧急情况，请拨打 {emergency}。",

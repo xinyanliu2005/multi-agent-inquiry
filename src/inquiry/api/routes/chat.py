@@ -84,11 +84,12 @@ async def _run(
         crisis_hotline=s.crisis_hotline,
     )
 
-    async def on_finish(agent: str | None, ms: int) -> None:
+    async def on_finish(agent: str | None, ms: int, first_token_ms: int | None) -> None:
         await deps.sessions.release_run(session_id, last_agent=agent, title_if_empty=title)
         if deps.metrics is not None:
             values = (await deps.graph.aget_state(thread(session_id))).values or {}
             numbers = turn_numbers(values.get("message_meta", []), deps.settings.fallback_models)
+            numbers["first_token_ms"] = first_token_ms
             await deps.metrics.record(session_id, agent, ms, numbers)
         if getattr(deps.llm, "configured", False):
             task = asyncio.create_task(after_turn(deps, user, session_id))

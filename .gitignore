@@ -21,3 +21,8 @@ data/
 
 # Eval run outputs (model replies on synthetic data)
 evals/results/
+
+# React client (web/): dependencies and build output
+web/node_modules/
+web/dist/
+web/*.tsbuildinfo

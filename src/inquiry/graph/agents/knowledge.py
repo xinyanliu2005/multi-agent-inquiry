@@ -24,4 +24,8 @@ KNOWLEDGE = AgentConfig(
     ),
     # Always look it up (or hand off) before answering, so answers can cite a source.
     must_start_with=("search_medlineplus", "get_preventive_checklist", "handoff"),
+    # With MedlinePlus results already in the turn (compose), its first call may not search
+    # again: live, 2 of 12 first calls re-ran the same search (and 1 of an earlier 10 went
+    # to past conversations instead) before answering (2026-12-04).
+    prefetch_excludes=("search_medlineplus", "search_past_conversations"),
 )

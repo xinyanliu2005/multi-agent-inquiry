@@ -534,6 +534,32 @@ async def test_required_tool_call_wire_format():
     assert fcc["mode"] == "ANY" and fcc["allowedFunctionNames"] == ["search_medlineplus", "handoff"]
 
 
+async def test_validated_mode_sends_the_allowed_tools_without_forcing_a_call():
+    """Answer in text or call one of these (the Librarian after a prefetch): the API accepts
+    VALIDATED with allowedFunctionNames (checked live 2026-12-04)."""
+    rec = Recorder(lambda u, b: text_stream("x"))
+    await client_for(rec).stream_turn(
+        label="t",
+        model="m",
+        system="s",
+        contents=[{"role": "user", "parts": [{"text": "q"}]}],
+        thinking="low",
+        on_text=lambda _: None,
+        tool_mode="VALIDATED",
+        allowed_tools=["get_health_record", "handoff"],
+        tools=[
+            {
+                "name": n,
+                "description": "d",
+                "parameters_json_schema": {"type": "object", "properties": {}},
+            }
+            for n in ("search_medlineplus", "get_health_record", "handoff")
+        ],
+    )
+    fcc = rec.requests[0][1]["toolConfig"]["functionCallingConfig"]
+    assert fcc == {"mode": "VALIDATED", "allowedFunctionNames": ["get_health_record", "handoff"]}
+
+
 # --- Fallback chain (2026-11-22: "breaks after 3 tries") ---------------------------------
 
 CHAIN = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
@@ -723,3 +749,48 @@ async def test_compacted_request_on_the_wire_keeps_later_turns_byte_identical(se
     assert rest[1] == {"role": "user", "parts": [{"text": "还有点发烧"}]}
     assert third["systemInstruction"] == first["systemInstruction"]
     assert third["tools"] == first["tools"]
+
+
+async def test_a_turn_with_only_a_signature_is_not_an_answer():
+    """Defensive: a turn with nothing but a signed empty part would be a blank reply, so it
+    counts as an error: the next model answers, and with no next model the graph's canned
+    reply ends the turn."""
+    blank = sse(
+        {
+            "candidates": [
+                {
+                    "content": {
+                        "role": "model",
+                        "parts": [{"text": "", "thoughtSignature": "c2ln"}],
+                    },
+                    "finishReason": "STOP",
+                }
+            ]
+        }
+    )
+
+    def respond(url: str, body: dict[str, Any]) -> httpx.Response:
+        return blank if "gemini-3.8-flash" in url else text_stream("A real answer.")
+
+    turn = await client_for(
+        Recorder(respond), fallback_models=["gemini-3.5-flash-lite"]
+    ).stream_turn(
+        label="t",
+        model="gemini-3.8-flash",
+        system="s",
+        tools=[],
+        contents=[{"role": "user", "parts": [{"text": "q"}]}],
+        thinking="low",
+        on_text=lambda _: None,
+    )
+    assert turn.model == "gemini-3.5-flash-lite" and turn.outcome == "ok"
+    alone = await client_for(Recorder(lambda u, b: blank)).stream_turn(
+        label="t",
+        model="m",
+        system="s",
+        tools=[],
+        contents=[{"role": "user", "parts": [{"text": "q"}]}],
+        thinking="low",
+        on_text=lambda _: None,
+    )
+    assert alone.outcome == "error"  # call_model turns this into the canned fallback reply

@@ -107,7 +107,7 @@ All patient-typed text inside these tags has `<` and `>` replaced with `‹` `�
 |---|---|---|
 | AI Nutrition Coach | `<nutrition_log>`: the 7-day log with every number computed (what `get_nutrition_log` returns) | its forced first `get_nutrition_log` call (mode `ANY` is skipped when `prefetched == agent`) |
 | AI Results Guide, turn with attachments | `<attached_reports>`: the attached documents' extractions (what `get_report` returns) | the `get_report` round trip before explaining |
-| AI Health Librarian, routed by the router | `<medlineplus_results>`: MedlinePlus results for the 1–3 topic words the router chose (`route.search_terms`), retried shorter when a phrase finds nothing, because MedlinePlus requires every word to match | its forced first search; live, 7 of 10 turns answered in one call (4–4.7 s instead of 7–10 s) |
+| AI Health Librarian, routed by the router | `<medlineplus_results>`: MedlinePlus results for the 1–3 topic words the router chose (`route.search_terms`), retried shorter when a phrase finds nothing, because MedlinePlus requires every word to match | its forced first search; and its first call runs in mode `VALIDATED` without the search tools, so it can't re-run the search: live, 10 of 10 turns answered in one call with 0 repeat searches (3 of 10 repeated before) |
 
 Measured live (2026-11-28): a "Review my day and plan tomorrow" turn went from three model calls (forced log lookup, a record lookup, the answer) to **one**, with a 2,341-token prompt. A handoff into the Coach is not prefetched, because the turn was composed for another agent, so its forced first lookup stays. The Librarian's search used to be impossible to prefetch, because the model chose the English terms; now the router, which already reads the message, names the topic.
 
@@ -265,8 +265,8 @@ What it bounds: a request's size stays near the budget (fixed overhead of about 
 | A thumbs click in the UI, committed → cached reads + fragment | 10 API reads + 1 write → 1 write |
 | Answer-quality eval on the new default (Flash-Lite, `medium`, 12 scenarios × 2) | 23/24 passed, mean score 4.96, 4.05 s a reply; routing eval 43/44 |
 | A turn whose primary model is queued, before → after hedging | over 30 s (deadline, then fallback) → 9.8 s; the next turn 2.0 s |
-
 | Router sweep, 44 cases at 12 calls/min (2026-12-02) | 3.5 Flash-Lite `low`: 97.7%, 1.19 s p50, 2.47 s p95; `minimal`: 97.6%, 1.14 s p50, 1.76 s p95 (kept at `low`: risk levels aren't scored); 3.1 Flash-Lite: 24 of 44 calls unavailable that night |
 | Thinking share of generated tokens, specialists on Flash-Lite | about 70% (500–900 thinking vs 170–260 visible per reply) |
+| Time to the first visible word, live, over a real socket (2026-12-05, `evals/run_first_word.py`) | Front Desk 5.2 s, Librarian 9.5 s, Care Navigator 3.7 s, Coach 1.6 s (median of 2); the reply finishes 0.3–1.4 s later, and the router is 1.3–3.8 s of a first message ([architecture §10.3](architecture.md#103-time-to-the-first-visible-word-2026-12-05)) |
 
 The model call, not the graph, is where the time goes: a single Flash answer took 9–34 s on the free tier, and 900–1,900 of its output tokens were thinking. Cutting calls per turn is the lever that matters, and the next one, if latency still hurts, is each agent's `thinking_level`.

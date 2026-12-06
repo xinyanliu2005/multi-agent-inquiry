@@ -36,6 +36,7 @@ except ImportError:  # pragma: no cover - depends on the installed SDK
     _TIMEOUTS = (httpx.TimeoutException, TimeoutError)
     _TRANSPORT = (httpx.TransportError,)
 from google import genai
+from google.auth import exceptions as auth_errors
 from google.genai import errors, types
 from pydantic import BaseModel, ValidationError
 
@@ -47,7 +48,9 @@ log = logging.getLogger(__name__)
 T = TypeVar("T", bound=BaseModel)
 
 Outcome = Literal["ok", "max_tokens", "blocked", "error"]
-ToolMode = Literal["AUTO", "NONE", "ANY"]  # ANY = must call one of `allowed_tools`
+# ANY = must call one of `allowed_tools`; VALIDATED = may answer in text or call one of
+# `allowed_tools` (used to keep a tool out of one call without forcing any call).
+ToolMode = Literal["AUTO", "NONE", "ANY", "VALIDATED"]
 
 _THINKING: dict[str, types.ThinkingLevel] = {
     "minimal": types.ThinkingLevel.MINIMAL,
@@ -155,20 +158,37 @@ class ModelTurn:
 
 @dataclass(frozen=True)
 class UploadedFile:
-    """A Gemini Files API upload. Files expire (48 h), so callers persist `expires_at`."""
+    """A file ready to attach to a request. On the Gemini API it is a Files API upload,
+    which expires (48 h), so callers persist `uri`, `name` and `expires_at`. Vertex AI has
+    no Files API, so there it is the bytes themselves, sent inline (`data`; `name` empty,
+    nothing to persist or delete). Either way it only goes into stateless side calls,
+    never into the shared history."""
 
     uri: str
-    name: str  # resource name, e.g. "files/abc123", needed to delete it
+    name: str  # resource name, e.g. "files/abc123", needed to delete it ("" when inline)
     mime_type: str
     expires_at: datetime | None
+    data: bytes | None = None
+
+    @classmethod
+    def inline(cls, data: bytes, mime_type: str) -> UploadedFile:
+        return cls(uri="", name="", mime_type=mime_type, expires_at=None, data=data)
 
     def part(self) -> dict[str, Any]:
+        if self.data is not None:
+            return {"inline_data": {"data": self.data, "mime_type": self.mime_type}}
         return {"file_data": {"file_uri": self.uri, "mime_type": self.mime_type}}
 
 
 class LLMClient(Protocol):
     @property
     def configured(self) -> bool: ...
+
+    @property
+    def files_api(self) -> bool:
+        """True when uploads are Files API references (Gemini API), False when they are
+        sent inline (Vertex AI)."""
+        ...
 
     async def stream_turn(
         self,
@@ -246,6 +266,19 @@ class PartAccumulator:
     def empty(self) -> bool:
         return not self.parts
 
+    @property
+    def answerless(self) -> bool:
+        """No function call and no visible text: nothing for the graph or the patient (for
+        example a lone signed empty-text part finishing STOP). Defensive, not observed: such
+        a turn counts as an error, so the next model is tried or the canned reply ends the
+        turn, instead of a blank message."""
+        for part in self.parts:
+            if "function_call" in part:
+                return False
+            if str(part.get("text", "")).strip() and not part.get("thought"):
+                return False
+        return True
+
 
 def _simplify(node: Any, defs: dict[str, Any], *, in_properties: bool = False) -> Any:
     """Inline `$ref`s to `$defs` and drop Pydantic's `title` keywords (but never a *field*
@@ -314,6 +347,9 @@ class GeminiClient:
         self,
         *,
         api_key: str | None,
+        vertex_project: str = "",
+        vertex_location: str = "global",
+        vertex_credentials: Any = None,  # None = Application Default Credentials
         fallback_models: Sequence[str] = (),
         max_output_tokens: int = 16384,
         timeout_s: float = 40.0,
@@ -323,6 +359,9 @@ class GeminiClient:
         hedge_after_s: float = 8.0,
     ) -> None:
         self._api_key = api_key
+        # Vertex AI when a project is given (Application Default Credentials, no key).
+        self._vertex = (vertex_project, vertex_location) if vertex_project else None
+        self._vertex_credentials = vertex_credentials
         # Hard deadlines on top of httpx's per-read timeout: a queued request on an
         # overloaded model can keep the connection alive for minutes without answering.
         self._timeout_s = timeout_s
@@ -368,9 +407,12 @@ class GeminiClient:
 
     @classmethod
     def from_settings(cls, settings: Settings) -> GeminiClient:
+        vertex = settings.gemini_backend == "vertex"
         key = settings.gemini_api_key.get_secret_value() if settings.gemini_api_key else None
         return cls(
-            api_key=key,
+            api_key=None if vertex else key,
+            vertex_project=settings.vertex_project if vertex else "",
+            vertex_location=settings.vertex_location,
             fallback_models=settings.fallback_models,
             max_output_tokens=settings.llm_max_output_tokens,
             timeout_s=settings.llm_timeout_s,
@@ -381,13 +423,30 @@ class GeminiClient:
 
     @property
     def configured(self) -> bool:
-        return bool(self._api_key)
+        return bool(self._api_key or self._vertex)
+
+    @property
+    def files_api(self) -> bool:
+        return self._vertex is None
 
     def _sdk(self) -> genai.Client:
-        if not self._api_key:
-            raise LLMError("config", "GEMINI_API_KEY is not set (see .env.example)")
         if self._client is None:
-            self._client = genai.Client(api_key=self._api_key, http_options=self._http_options)
+            if self._vertex:
+                project, location = self._vertex
+                self._client = genai.Client(
+                    vertexai=True,
+                    project=project,
+                    location=location,
+                    credentials=self._vertex_credentials,
+                    http_options=self._http_options,
+                )
+            elif self._api_key:
+                self._client = genai.Client(api_key=self._api_key, http_options=self._http_options)
+            else:
+                raise LLMError(
+                    "config",
+                    "GEMINI_API_KEY is not set (or GEMINI_BACKEND=vertex with VERTEX_PROJECT)",
+                )
         return self._client
 
     async def aclose(self) -> None:
@@ -420,7 +479,7 @@ class GeminiClient:
                 function_calling_config=types.FunctionCallingConfig(
                     mode=types.FunctionCallingConfigMode(tool_mode),
                     allowed_function_names=list(allowed_tools)
-                    if tool_mode == "ANY" and allowed_tools
+                    if tool_mode in ("ANY", "VALIDATED") and allowed_tools
                     else None,
                 )
             )
@@ -477,7 +536,7 @@ class GeminiClient:
             outcome: Outcome = "ok"
             if prompt_blocked or finish in _BLOCKED:
                 outcome = "blocked"
-            elif finish in _ERRORS or acc.empty:
+            elif finish in _ERRORS or acc.answerless:
                 outcome = "error"
             elif finish == "MAX_TOKENS":
                 outcome = "max_tokens"
@@ -586,6 +645,10 @@ class GeminiClient:
         return await self._with_fallback(label, model, attempt)
 
     async def upload_file(self, *, data: bytes, mime_type: str, display_name: str) -> UploadedFile:
+        if self._vertex:  # no Files API on Vertex AI: the bytes ride inline in each request
+            self._sdk()  # same config error as a model call when nothing is configured
+            return UploadedFile.inline(data, mime_type)
+
         async def go() -> UploadedFile:
             sdk = self._sdk()
             f = await sdk.aio.files.upload(
@@ -609,6 +672,9 @@ class GeminiClient:
         return await self._mapped("files.upload", go)
 
     async def delete_file(self, name: str) -> None:
+        if self._vertex:  # nothing was uploaded; Gemini API uploads expire on their own
+            return
+
         async def go() -> None:
             await self._sdk().aio.files.delete(name=name)
 
@@ -838,3 +904,8 @@ class GeminiClient:
             raise LLMError("unavailable", detail(e, f"{e.code} {e.status}")) from e
         except (*_TRANSPORT, TimeoutError) as e:
             raise LLMError("unavailable", detail(e, type(e).__name__)) from e
+        except auth_errors.GoogleAuthError as e:  # Vertex AI: no or expired credentials
+            log.error("llm.credentials label=%s error=%s", label, type(e).__name__)
+            raise LLMError(
+                "config", detail(e, f"Google Cloud credentials: {type(e).__name__}")
+            ) from e

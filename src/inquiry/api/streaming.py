@@ -33,15 +33,18 @@ async def _drive(
     config: dict[str, Any],
     context: RunContext,
     queue: asyncio.Queue[Any],
-    on_finish: Callable[[str | None, int], Awaitable[None]],
+    on_finish: Callable[[str | None, int, int | None], Awaitable[None]],
 ) -> None:
     agent: str | None = None
     started = time.monotonic()
+    first_token_ms: int | None = None  # the first visible word: what the patient waits for
     try:
         async for mode, chunk in graph.astream(
             graph_input, config, context=context, stream_mode=["custom", "updates"]
         ):
             if mode == "custom":
+                if first_token_ms is None and chunk.get("type") == "token" and chunk.get("text"):
+                    first_token_ms = int((time.monotonic() - started) * 1000)
                 await queue.put((chunk.get("type", "custom"), chunk))
                 continue
             for node, update in chunk.items():
@@ -63,7 +66,7 @@ async def _drive(
         await queue.put(("error", {"message": "internal error", "type": type(e).__name__}))
     finally:
         try:
-            await on_finish(agent, int((time.monotonic() - started) * 1000))
+            await on_finish(agent, int((time.monotonic() - started) * 1000), first_token_ms)
         except Exception:
             log.exception("on_finish failed session=%s", context.session_id)
         await queue.put(_SENTINEL)
@@ -77,7 +80,7 @@ def start_turn(
     context: RunContext,
     recursion_limit: int,
     runs: set[asyncio.Task[None]],
-    on_finish: Callable[[str | None, int], Awaitable[None]],
+    on_finish: Callable[[str | None, int, int | None], Awaitable[None]],
     checkpoint_id: str | None = None,
 ) -> AsyncGenerator[str]:
     queue: asyncio.Queue[Any] = asyncio.Queue()

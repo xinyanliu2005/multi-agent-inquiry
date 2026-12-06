@@ -34,6 +34,7 @@ from inquiry.api.routes import (
     trackers,
     weight,
 )
+from inquiry.api.web import mount_web
 from inquiry.config import Settings, get_settings
 from inquiry.db.documents import PgDocumentRepo
 from inquiry.db.feedback import PgFeedbackRepo
@@ -68,12 +69,8 @@ def create_app(
         checkpointer = AsyncPostgresSaver(pool)
         client = llm or GeminiClient.from_settings(s)
         embeddings = None
-        if s.memory_search and s.gemini_api_key and llm is None:
-            embeddings = GeminiEmbeddings(
-                api_key=s.gemini_api_key.get_secret_value(),
-                model=s.embedding_model,
-                dims=s.embedding_dims,
-            )
+        if s.memory_search and s.llm_configured and llm is None:
+            embeddings = GeminiEmbeddings.from_settings(s)
         store = AsyncPostgresStore(pool, index=index_config(s, embeddings))  # type: ignore[arg-type]
         if embeddings is not None:
             await store.setup()  # idempotent; adds the vector table on first start
@@ -101,13 +98,23 @@ def create_app(
             model_usage=usage,
             verifier=verifier
             or (
-                OidcVerifier(issuer=s.oidc_issuer, audience=s.oidc_client_id)
+                OidcVerifier(
+                    issuer=s.oidc_issuer, audience=[s.oidc_client_id, s.oidc_spa_client_id]
+                )
                 if s.auth_mode == "oidc"
                 else None
             ),
         )
         if not getattr(client, "configured", True):
-            log.warning("GEMINI_API_KEY is not set: chat turns will return a config error")
+            log.warning(
+                "no Gemini credentials (GEMINI_API_KEY, or GEMINI_BACKEND=vertex with "
+                "VERTEX_PROJECT): chat turns will return a config error"
+            )
+        if s.gemini_backend == "vertex" and s.max_upload_mb * 4 / 3 > 19:
+            # Vertex takes PDFs inline (base64, +33%) in a request capped at 20 MB.
+            log.warning(
+                "MAX_UPLOAD_MB=%d is too large for inline PDFs on Vertex AI", s.max_upload_mb
+            )
         upkeep = asyncio.create_task(maintenance_loop(app.state.deps))
         try:
             yield
@@ -139,6 +146,7 @@ def create_app(
     app.include_router(preventive.router)
     app.include_router(account.router)
     app.include_router(documents.router)
+    mount_web(app, s)
     return app
 
 

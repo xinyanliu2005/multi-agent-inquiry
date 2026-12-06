@@ -155,6 +155,7 @@ def performance_section(days: int, role_names: dict[str, str]) -> None:
                 {
                     "AI role": "AI " + (role_names.get(str(a["agent"])) or str(a["agent"]).title()),
                     "Turns": a["turns"],
+                    "First word (s)": round((a.get("p50_first_token_ms") or 0) / 1000, 1),
                     "Median (s)": round((a["p50_ms"] or 0) / 1000, 1),
                     "95th pct (s)": round((a["p95_ms"] or 0) / 1000, 1),
                     "Model calls": round(a["calls"] or 0, 1),

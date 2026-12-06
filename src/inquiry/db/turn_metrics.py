@@ -49,8 +49,8 @@ class PgTurnMetrics:
             async with self.pool.connection() as conn:
                 await conn.execute(
                     "INSERT INTO turn_metrics (session_id, agent, model, ms, calls, prompt_tokens,"
-                    " cached_tokens, output_tokens, thinking_tokens, fallback)"
-                    " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                    " cached_tokens, output_tokens, thinking_tokens, fallback, first_token_ms)"
+                    " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                     (
                         session_id,
                         agent,
@@ -62,6 +62,7 @@ class PgTurnMetrics:
                         numbers["output_tokens"],
                         numbers["thinking_tokens"],
                         numbers["fallback"],
+                        numbers.get("first_token_ms"),
                     ),
                 )
         except Exception:  # metrics must never break a turn
@@ -75,6 +76,10 @@ class PgTurnMetrics:
                     "SELECT agent, count(*) AS turns,"
                     " percentile_cont(0.5) WITHIN GROUP (ORDER BY ms) AS p50_ms,"
                     " percentile_cont(0.95) WITHIN GROUP (ORDER BY ms) AS p95_ms,"
+                    " percentile_cont(0.5) WITHIN GROUP (ORDER BY first_token_ms)"
+                    " AS p50_first_token_ms,"
+                    " percentile_cont(0.95) WITHIN GROUP (ORDER BY first_token_ms)"
+                    " AS p95_first_token_ms,"
                     " avg(calls) AS calls, avg(prompt_tokens) AS prompt_tokens,"
                     " sum(cached_tokens)::float / nullif(sum(prompt_tokens), 0) AS cached_share,"
                     " avg(thinking_tokens) AS thinking_tokens, avg(output_tokens) AS output_tokens,"

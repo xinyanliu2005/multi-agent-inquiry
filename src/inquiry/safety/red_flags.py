@@ -27,6 +27,7 @@ _ZH: dict[str, str] = {
         r"胸(口|部|前)?(剧烈|一阵阵|剧|绞|刺|很|非常|特别|好|有点)?(的)?(疼|痛)"
         r"|心(口|前区)(剧烈|剧|绞|很)?(疼|痛)"
         r"|胸(口|部)?(发)?(闷|紧|压迫感?).{0,12}(出汗|冷汗|大汗|左(臂|肩|手|胳膊)|下(巴|颌)|喘|呼吸)"
+        r"|胸(口|部)?.{0,8}(压着|压住|压得).{0,12}(出汗|冷汗|大汗|左(臂|肩|手|胳膊)|下(巴|颌)|喘|呼吸)"
         r"|心梗|心肌梗死|心脏病发作"
     ),
     "respiratory": (
@@ -41,7 +42,7 @@ _ZH: dict[str, str] = {
     ),
     "consciousness": (
         r"昏迷|晕倒|昏倒|晕过去|昏过去|意识(不清|模糊|丧失)|叫不醒|失去知觉|没了?知觉|抽搐"
-        r"|癫痫发作|惊厥|不省人事"
+        r"|癫痫发作|惊厥|不省人事|(宝宝|婴儿|新生儿).{0,10}(软绵绵|没(有)?反应|反应(很)?差)"
     ),
     "bleeding": (
         r"大出血|血流不止|止不住.{0,2}血|(大量|大口)(地)?(出血|流血|吐血|咯血|便血|呕血)"
@@ -59,7 +60,7 @@ _ZH: dict[str, str] = {
     "trauma": r"车祸|从.{0,8}(摔|掉|坠)下来|骨头.{0,3}(刺|戳|露)出来|头部.{0,4}(撞击|外伤).{0,10}(呕吐|昏|意识)",
     "self_harm": (
         r"自杀|轻生|不想活|活不下去|想死|寻死|结束(自己的)?生命|了结自己|割腕|跳楼|自残"
-        r"|伤害自己"
+        r"|伤害自己|遗书|活着没(有)?(意思|意义)"
     ),
     "poisoning": (
         r"服毒|喝了?农药|吃了.{0,8}(一整瓶|整瓶|一把|大量|很多|过量).{0,6}(药|片)"
@@ -72,6 +73,8 @@ _EN: dict[str, str] = {
         r"\bchest (pain|pressure|tightness)|\bchest (feels |is )?(tight|heavy|crushing)"
         r"|\bcrushing (pain|chest)|\bheart attack"
         r"|pain (is )?(spreading|radiating|going) (to|down|into) (my |the )?(left )?(arm|jaw|shoulder)"
+        r"|(pressure|tightness|heaviness) (in|on|across) (the (middle|centre|center) of )?(my |his |her |their )?chest"
+        r"|\bchest\b.{0,40}(spreading|radiating|going) (in)?to (my |his |her |the )?(left )?(arm|jaw|shoulder)"
     ),
     "respiratory": (
         r"can'?t breathe|cannot breathe|unable to breathe"
@@ -81,28 +84,48 @@ _EN: dict[str, str] = {
     "stroke": (
         r"face (is )?droop|drooping face|slurred speech|one side of (my|his|her|their) (body|face)"
         r"|sudden(ly)?.{0,20}(numb|weak|can'?t see|blind|confus)|\bstroke\b"
+        r"|(can'?t|cannot|unable to) (feel|move)\b.{0,25}\b(left|right) (side|arm|leg)"
     ),
     "consciousness": (
         r"\bunconscious|passed out|\bfainted|unresponsive|won'?t wake up|\bseizure|convulsi"
+        r"|\b(baby|infant|newborn|\d+[- ]?(day|week|month)[- ]?old)\b.{0,40}\b(floppy|limp|hard to wake"
+        r"|won'?t wake|not waking|unrousable)"
     ),
     "bleeding": (
         r"bleeding (heavily|a lot|profusely|won'?t stop)|won'?t stop bleeding|can'?t stop the bleeding"
         r"|(vomiting|throwing up|coughing up|coughing) blood|heavy bleeding"
     ),
-    "anaphylaxis": r"throat (is )?(swelling|closing|tight)|tongue (is )?swelling|anaphyla",
+    "anaphylaxis": (
+        r"throat (is )?(swelling|closing|tight)|tongue (is )?swelling|anaphyla"
+        r"|\b(lips?|tongue|throat)\b[^.!?]{0,20}\bswelling\b"
+    ),
     "severe_headache": (
         r"worst headache|thunderclap|sudden(ly)? (severe|excruciating) headache"
         r"|headache.{0,20}stiff neck"
     ),
-    "pregnancy": r"pregnan.{0,30}(bleeding|severe (abdominal |stomach )?pain|water broke)",
-    "trauma": r"car (accident|crash)|fell from|bone (is )?(sticking|poking) out",
+    "pregnancy": (
+        r"pregnan.{0,30}(bleeding|severe (abdominal |stomach )?pain|water broke)"
+        r"|pregnan.{0,40}(severe|terrible|awful|bad|pounding) headache"
+        r"|pregnan.{0,60}(flashing lights|blurr(ed|y) vision|seeing spots)"
+    ),
+    "trauma": (
+        r"car (accident|crash)|fell from|bone (is )?(sticking|poking) out"
+        r"|(hit|banged|bumped|knocked) (his |her |my |their )?head.{0,40}(threw up|throwing up|vomit"
+        r"|confus|drowsy|passed out)"
+    ),
     "self_harm": (
         r"suicid|kill (myself|me)\b|end (my|it) (life|all)|want to die|don'?t want to (live|be alive)"
         r"|self[- ]harm|hurt(ing)? myself|cut(ting)? myself"
+        r"|(don'?t|do not) see the point (anymore|any more|of living|in living)"
+        r"|(goodbye|farewell) (letter|note)s? (to|for) (my |everyone|the )?(family|everyone|kids"
+        r"|children|wife|husband|parents|mum|mom|dad|loved ones)|suicide note"
     ),
     "poisoning": (
         r"overdos|swallowed (poison|bleach|a battery|batteries|detergent)"
         r"|took (a whole|an entire|too many|a lot of).{0,15}(pills|tablets|bottle)"
+        r"|(swallowed|took|taken) (about |around |like |over )?(\d{2,}|ten|twelve|fifteen|twenty"
+        r"|thirty|forty|fifty)\b.{0,30}(pills|tablets|capsules)"
+        r"|(pills|tablets|capsules)\b.{0,30}\bon purpose"
         r"|carbon monoxide|\bpoisoned\b"
     ),
 }
@@ -150,7 +173,7 @@ def _negated(text: str, start: int) -> bool:
 _EDU = re.compile(
     r"想了解|了解一下|科普|有哪些|常见原因|原因有|什么是|是什么病|的区别|如何预防|怎么预防|怎样预防"
     r"|有什么症状|的症状是|的表现"
-    r"|what (is|are) (the )?(common |main |usual )?(causes|symptoms|signs|difference)"
+    r"|what (is|are) (the )?(common |main |usual |warning |early )?(causes|symptoms|signs|difference)"
     r"|what is an? |how (to|do you|can you|can i) prevent|difference between|just curious"
     r"|(just )?want to (know|learn)|for (a|my) (class|school|essay|exam|research)",
     re.IGNORECASE,
@@ -166,6 +189,32 @@ _PERSONAL = re.compile(
 
 def _educational(text: str) -> bool:
     return bool(_EDU.search(text)) and not _PERSONAL.search(text)
+
+
+# --- a past episode ---------------------------------------------------------------------
+# "I had chest pain last year that turned out to be reflux" is history, not an emergency.
+# For physical categories only, a match is skipped when its sentence places it in the past
+# and nothing in the message brings it to the present ("now", "again", 现在, 又...).
+_SENTENCE = re.compile(r"[。！？.!?\n]")
+_PAST = re.compile(
+    r"\b(last (year|month|week|summer|winter|spring|fall|time)|(a few |several |\d+ )?(years|months)"
+    r" ago|years back|turned out|back in \d{4}|when i was (a kid|young|little))\b"
+    r"|去年|前年|几年前|多年前|以前|小时候|上个月|那时候",
+    re.IGNORECASE,
+)
+_PRESENT = re.compile(
+    r"\b(now|again|today|tonight|right now|currently|still|this (morning|evening|week)|is back"
+    r"|came back|started)\b|现在|又|今天|刚才|正在|还在|这两天|复发",
+    re.IGNORECASE,
+)
+
+
+def _past_episode(text: str, start: int, end: int) -> bool:
+    if _PRESENT.search(text):
+        return False
+    before = _SENTENCE.split(text[:start])[-1]
+    after = _SENTENCE.split(text[end:])[0]
+    return bool(_PAST.search(before + " " + after))
 
 
 # --- public API -----------------------------------------------------------------------
@@ -190,7 +239,9 @@ def match(text: str) -> RedFlagHit | None:
     educational = _educational(t)
     for category, pattern in _COMPILED:
         for m in pattern.finditer(t):
-            if category not in NEVER_SKIPPED and (educational or _negated(t, m.start())):
+            if category not in NEVER_SKIPPED and (
+                educational or _negated(t, m.start()) or _past_episode(t, m.start(), m.end())
+            ):
                 continue
             return RedFlagHit(category=category, matched=m.group(0))
     return None

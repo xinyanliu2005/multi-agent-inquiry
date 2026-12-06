@@ -1,0 +1,21 @@
+# Builds both images from the repo's Dockerfile and pushes them to Artifact Registry.
+# deploy.sh runs it; by hand:
+#   gcloud builds submit --config deploy/gcp/cloudbuild.yaml \
+#     --substitutions=_REPO=us-central1-docker.pkg.dev/PROJECT/inquiry,_TAG=$(git rev-parse --short HEAD) .
+# The upload skips what .gcloudignore lists (.env, secrets, virtualenvs, node_modules).
+steps:
+  - id: api
+    name: gcr.io/cloud-builders/docker
+    env: ["DOCKER_BUILDKIT=1"]  # the Dockerfile uses cache mounts
+    args: ["build", "--target", "api", "-t", "${_REPO}/api:${_TAG}", "."]
+  - id: ui
+    name: gcr.io/cloud-builders/docker
+    env: ["DOCKER_BUILDKIT=1"]
+    args: ["build", "--target", "ui", "-t", "${_REPO}/ui:${_TAG}", "."]
+    waitFor: ["-"]  # build both at once
+images:
+  - "${_REPO}/api:${_TAG}"
+  - "${_REPO}/ui:${_TAG}"
+options:
+  machineType: E2_HIGHCPU_8
+timeout: 1800s

@@ -55,6 +55,7 @@ class FakeLLM:
     turns: dict[str, deque[Any]] = field(default_factory=lambda: defaultdict(deque))
     calls: list[dict[str, Any]] = field(default_factory=list)
     configured: bool = False
+    files_api: bool = True
     extractions: deque[Any] = field(default_factory=deque)  # generate_json(label="extraction")
     estimates: deque[Any] = field(default_factory=deque)  # generate_json(label="*_estimate")
     summaries: deque[Any] = field(default_factory=deque)  # generate_json(label="title"|"episode")
@@ -159,6 +160,8 @@ class FakeLLM:
         self.uploads.append(
             {"bytes": len(data), "mime_type": mime_type, "display_name": display_name}
         )
+        if not self.files_api:  # Vertex AI: no Files API, the bytes go inline
+            return UploadedFile.inline(data, mime_type)
         return UploadedFile(
             uri=f"https://fake.example/files/f{n}",
             name=f"files/f{n}",

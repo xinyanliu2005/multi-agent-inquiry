@@ -24,3 +24,19 @@ async def healthz(deps: Deps) -> JSONResponse:
             "active_turns": len(deps.runs),
         }
     )
+
+
+@router.get("/api/config")
+async def public_config(deps: Deps) -> dict[str, object]:
+    """What the React client needs before anyone signs in. Public by design: no secrets
+    (an Auth0 SPA client id is public; PKCE stands in for a client secret)."""
+    s = deps.settings
+    return {
+        "auth_mode": s.auth_mode,
+        "oidc_issuer": s.oidc_issuer if s.auth_mode == "oidc" else "",
+        "oidc_spa_client_id": s.oidc_spa_client_id if s.auth_mode == "oidc" else "",
+        "emergency_number": s.emergency_number,
+        "crisis_hotline": s.crisis_hotline,
+        "max_upload_mb": s.max_upload_mb,
+        "dev_default_user": s.dev_default_user if s.auth_mode == "dev" else "",
+    }

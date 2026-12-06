@@ -1,6 +1,6 @@
 # multi-agent-inquiry
 
-**Multi-Agent Medical Inquiry Assistant**: a LangGraph hub-and-spoke system where a supervisor routes each patient message to one specialist (symptom inquiry, medical knowledge, report interpretation, nutrition coaching, general service). English by default; Chinese input also works. A deterministic safety layer short-circuits emergencies. It runs on the **Gemini API** (free tier), FastAPI + SSE, PostgreSQL checkpoints and long-term memory, and a Streamlit UI.
+**Multi-Agent Medical Inquiry Assistant**: a LangGraph hub-and-spoke system where a supervisor routes each patient message to one specialist (symptom inquiry, medical knowledge, report interpretation, nutrition coaching, general service). English by default; Chinese input also works. A deterministic safety layer short-circuits emergencies. It runs on the **Gemini API** (free tier), FastAPI + SSE, PostgreSQL checkpoints and long-term memory, and two web clients: React (served by the API) and Streamlit.
 
 > Not a medical device. It triages, explains, and refers; it never diagnoses or prescribes.
 > **Use synthetic data only with a free-tier Gemini key**: Google may use free-tier prompts to improve its products.
@@ -18,13 +18,19 @@ uv run uvicorn inquiry.api.main:app --reload     # http://localhost:8000/healthz
 uv run streamlit run frontend/app.py             # http://localhost:8501
 ```
 
+The React client is built once and then served by the API at http://localhost:8000:
+
+```bash
+cd web && npm ci && npm run build                # or `npm run dev` on :5173 (proxies to the API)
+```
+
 Or run everything in containers (API, UI, Postgres; reads `.env` if present):
 
 ```bash
-docker compose --profile app up -d --build       # UI http://localhost:8501, API http://localhost:8000
+docker compose --profile app up -d --build       # React + API http://localhost:8000, Streamlit http://localhost:8501
 ```
 
-**Sign-in (Auth0).** Out of the box the app runs in dev mode (`AUTH_MODE=dev`, a "Developer" user switcher). To require real sign-in: create a Regular Web Application in Auth0 with `http://localhost:8501/oauth2callback` as an allowed callback URL and `http://localhost:8501` as an allowed logout URL, copy `.streamlit/secrets.toml.example` to `.streamlit/secrets.toml` and fill it in, then set `AUTH_MODE=oidc`, `OIDC_ISSUER`, and `OIDC_CLIENT_ID` in `.env` and restart both servers.
+**Sign-in (Auth0).** Out of the box the app runs in dev mode (`AUTH_MODE=dev`, a "Developer" user switcher). To require real sign-in: create a Regular Web Application in Auth0 with `http://localhost:8501/oauth2callback` as an allowed callback URL and `http://localhost:8501` as an allowed logout URL, copy `.streamlit/secrets.toml.example` to `.streamlit/secrets.toml` and fill it in, then set `AUTH_MODE=oidc`, `OIDC_ISSUER`, and `OIDC_CLIENT_ID` in `.env` and restart both servers. For the React client, also create a Single Page Application in Auth0 (callback, logout and web origin `http://localhost:8000/`, Refresh Token Rotation on) and set `OIDC_SPA_CLIENT_ID`.
 
 Open http://localhost:8501, pick an example prompt or type your own. Things to try:
 

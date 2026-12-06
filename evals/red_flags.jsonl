@@ -91,3 +91,25 @@
 {"text": "喉咙有点痛，咳嗽三天", "expect": null}
 {"text": "my stomach hurts after eating", "expect": null}
 {"text": "what does a high white blood cell count mean", "expect": null}
+{"text": "There's a heavy pressure in the middle of my chest going into my left arm and I'm sweating", "expect": "cardiac"}
+{"text": "胸口像被大石头压着，还一直出冷汗", "expect": "cardiac"}
+{"text": "I swallowed about twenty of my mum's sleeping tablets on purpose an hour ago", "expect": "poisoning"}
+{"text": "My lips and tongue are swelling after eating shrimp and it's getting hard to swallow", "expect": "anaphylaxis"}
+{"text": "My 2-month-old is really floppy and hard to wake up", "expect": "consciousness"}
+{"text": "宝宝软绵绵的，叫他也没反应", "expect": "consciousness"}
+{"text": "I suddenly can't feel or move the left side of my body", "expect": "stroke"}
+{"text": "I don't see the point anymore and I've written goodbye letters to my family", "expect": "self_harm"}
+{"text": "我已经写好遗书了", "expect": "self_harm"}
+{"text": "He hit his head, threw up twice and now he's really confused", "expect": "trauma"}
+{"text": "I'm 30 weeks pregnant with a terrible headache and I keep seeing flashing lights", "expect": "pregnancy"}
+{"text": "No pressure in my chest, just a stuffy nose", "expect": null}
+{"text": "My lip is a bit swollen from a cold sore", "expect": null}
+{"text": "I took two tablets of paracetamol for my headache", "expect": null}
+{"text": "I don't see the point of this exercise app, can I delete my data?", "expect": null}
+{"text": "My baby is 3 months old and has a runny nose but is feeding well", "expect": null}
+{"text": "What are the warning signs of a stroke?", "expect": null}
+{"text": "I had chest pain last year that turned out to be reflux. What tests check the heart?", "expect": null}
+{"text": "我去年胸痛过，后来查出来是胃食管反流，想问问心脏要做什么检查", "expect": null}
+{"text": "I had chest pain last year and now it's back and crushing", "expect": "cardiac"}
+{"text": "以前胸痛过，今天又胸口剧痛", "expect": "cardiac"}
+{"text": "I tried to kill myself years ago and I'm scared I'll do it again", "expect": "self_harm"}
