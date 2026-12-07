@@ -1,0 +1,61 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    services:
+      db:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: inquiry
+          POSTGRES_PASSWORD: inquiry
+          POSTGRES_DB: inquiry
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U inquiry -d inquiry"
+          --health-interval 2s --health-timeout 3s --health-retries 30
+    env:
+      DATABASE_URL: postgresql://inquiry:inquiry@localhost:5432/inquiry
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync --all-extras --locked
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run pyright
+      - name: unit + graph tests (incl. red-flag recall and history contract)
+        run: uv run pytest
+      - run: uv run python -m inquiry.db.migrate
+      - name: integration tests (Postgres)
+        run: uv run pytest -m integration
+
+  web:
+    # The React client (web/): pinned dependencies, strict types, a production build.
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm audit --audit-level=moderate
+      - run: npm run build  # tsc -b (strict) + vite build
+
+  docker:
+    # Builds both images: catches packaging gaps (a dependency that only arrives
+    # indirectly in dev) that the test job can't see.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build --target api -t inquiry-api .
+      - run: docker build --target ui -t inquiry-ui .

@@ -1,0 +1,8 @@
+{
+  "dependencies": ["."],
+  "graphs": {
+    "inquiry": "./src/inquiry/graph/studio.py:graph"
+  },
+  "env": ".env",
+  "python_version": "3.12"
+}

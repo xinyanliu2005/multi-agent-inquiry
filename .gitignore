@@ -1,0 +1,28 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.pyright/
+.env
+.langgraph_api/
+*.egg-info/
+dist/
+build/
+.DS_Store
+# Never commit real patient documents
+data/
+*.pdf
+!tests/fixtures/**/*.pdf
+!evals/fixtures/**/*.pdf
+
+# Streamlit login credentials (st.login / OIDC client secret)
+.streamlit/secrets.toml
+
+# Eval run outputs (model replies on synthetic data)
+evals/results/
+
+# React client (web/): dependencies and build output
+web/node_modules/
+web/dist/
+web/*.tsbuildinfo

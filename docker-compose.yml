@@ -1,0 +1,46 @@
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    restart: unless-stopped  # comes back whenever Docker starts (until you stop it yourself)
+    environment:
+      POSTGRES_USER: inquiry
+      POSTGRES_PASSWORD: inquiry
+      POSTGRES_DB: inquiry
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U inquiry -d inquiry"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # The app itself: `docker compose --profile app up -d --build`. Without the profile,
+  # `docker compose up -d db` starts only Postgres for local development.
+  api:
+    profiles: ["app"]
+    build: { context: ., target: api }
+    env_file:  # GEMINI_API_KEY and model settings; optional
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: postgresql://inquiry:inquiry@db:5432/inquiry
+    command: ["sh", "-c", "python -m inquiry.db.migrate && exec uvicorn inquiry.api.main:app --host 0.0.0.0 --port 8000 --proxy-headers"]
+    depends_on:
+      db: { condition: service_healthy }
+    ports:
+      - "${API_PORT:-8000}:8000"
+
+  ui:
+    profiles: ["app"]
+    build: { context: ., target: ui }
+    environment:
+      API_URL: http://api:8000
+    depends_on:
+      api: { condition: service_healthy }
+    ports:
+      - "${UI_PORT:-8501}:8501"
+
+volumes:
+  pgdata:

@@ -1,0 +1,25 @@
+# What `gcloud builds submit` must NOT upload (deploy/gcp/deploy.sh). Without this file
+# gcloud would fall back to .gitignore alone; listing everything here keeps the API key,
+# sign-in secrets and local data out of Cloud Build even if .gitignore changes.
+.git
+.github
+.venv
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+node_modules/
+web/node_modules/
+web/dist/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.pyright/
+.langgraph_api/
+data/
+*.pdf
+evals/results/
+docs/images/
+.DS_Store
+web/*.tsbuildinfo

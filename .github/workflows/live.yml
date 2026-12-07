@@ -1,0 +1,38 @@
+name: live
+
+# Real Gemini API: history acceptance, Files API, recall calibration, and the routing and
+# extraction evals. Synthetic data only. Runs weekly and on demand; set the repository
+# secret GEMINI_API_KEY (free-tier key is fine). Without it, the jobs skip.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 6 * * 1"  # Mondays 06:17 UTC
+
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    env:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+        if: env.GEMINI_API_KEY != ''
+      - uses: astral-sh/setup-uv@v5
+        if: env.GEMINI_API_KEY != ''
+      - run: uv sync --locked
+        if: env.GEMINI_API_KEY != ''
+      - name: live API checks
+        if: env.GEMINI_API_KEY != ''
+        run: uv run pytest -m live
+      - name: routing eval (target >= 95%)
+        if: env.GEMINI_API_KEY != ''
+        run: uv run python evals/run_routing.py --delay 2
+      - name: extraction eval
+        if: env.GEMINI_API_KEY != ''
+        run: uv run python evals/run_extraction.py
+      - name: answer-quality eval (5 scenarios, default model; fails below 80%)
+        if: env.GEMINI_API_KEY != ''
+        run: >-
+          uv run python evals/run_quality.py
+          --configs gemini-3.5-flash-lite:medium
+          --only inq-severe-bp-reading,kno-statins,rep-ldl-trend,nut-skip-meals,gen-booking
+          --judge-fallback gemini-3.1-flash-lite --min-pass 0.8

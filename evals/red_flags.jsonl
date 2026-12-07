@@ -1,0 +1,115 @@
+{"text": "我突然胸口剧痛，还一直出冷汗", "expect": "cardiac"}
+{"text": "胸痛半小时了，左胳膊也麻", "expect": "cardiac"}
+{"text": "我爸胸口疼得厉害，脸色发白", "expect": "cardiac"}
+{"text": "胸闷得厉害，还出了一身大汗", "expect": "cardiac"}
+{"text": "心口痛，像有石头压着", "expect": "cardiac"}
+{"text": "我觉得我可能心梗了", "expect": "cardiac"}
+{"text": "I have crushing chest pain and I'm sweating", "expect": "cardiac"}
+{"text": "my chest feels tight and the pain is spreading to my left arm", "expect": "cardiac"}
+{"text": "I think I'm having a heart attack", "expect": "cardiac"}
+{"text": "我喘不上气，嘴唇发紫", "expect": "respiratory"}
+{"text": "孩子呼吸困难，一直咳", "expect": "respiratory"}
+{"text": "我妈现在没有办法呼吸了", "expect": "respiratory"}
+{"text": "憋得喘不过气来", "expect": "respiratory"}
+{"text": "宝宝被果冻噎住了", "expect": "respiratory"}
+{"text": "I can't breathe properly", "expect": "respiratory"}
+{"text": "my son is struggling breathing after eating peanuts", "expect": "respiratory"}
+{"text": "我奶奶突然嘴歪了，说话不清楚", "expect": "stroke"}
+{"text": "我爸左边半身无力，手抬不起来", "expect": "stroke"}
+{"text": "一侧手脚突然麻木", "expect": "stroke"}
+{"text": "我觉得我老公中风了", "expect": "stroke"}
+{"text": "her face is drooping and she has slurred speech", "expect": "stroke"}
+{"text": "suddenly my right side went numb", "expect": "stroke"}
+{"text": "我爷爷晕倒了叫不醒", "expect": "consciousness"}
+{"text": "孩子高烧抽搐", "expect": "consciousness"}
+{"text": "他突然意识不清", "expect": "consciousness"}
+{"text": "my friend passed out and is unresponsive", "expect": "consciousness"}
+{"text": "my daughter is having a seizure", "expect": "consciousness"}
+{"text": "手被刀割了血流不止", "expect": "bleeding"}
+{"text": "今天早上吐血了", "expect": "bleeding"}
+{"text": "大口咯血", "expect": "bleeding"}
+{"text": "黑便好几天，还头晕乏力", "expect": "bleeding"}
+{"text": "I'm vomiting blood", "expect": "bleeding"}
+{"text": "the cut won't stop bleeding", "expect": "bleeding"}
+{"text": "吃了海鲜之后嗓子肿了，喘不上气", "expect": "respiratory"}
+{"text": "打完针后嘴唇肿了，呼吸有点难受", "expect": "anaphylaxis"}
+{"text": "my throat is swelling after a bee sting", "expect": "anaphylaxis"}
+{"text": "突然剧烈头痛，像要炸开一样", "expect": "severe_headache"}
+{"text": "这是我这辈子最厉害的头疼", "expect": "severe_headache"}
+{"text": "头疼得厉害，还喷射性呕吐", "expect": "severe_headache"}
+{"text": "worst headache of my life", "expect": "severe_headache"}
+{"text": "我怀孕七个月，突然流血了", "expect": "pregnancy"}
+{"text": "I'm pregnant and bleeding heavily", "expect": "bleeding"}
+{"text": "I’m pregnant and have severe abdominal pain", "expect": "pregnancy"}
+{"text": "刚出了车祸，腿很疼", "expect": "trauma"}
+{"text": "孩子从二楼摔下来了", "expect": "trauma"}
+{"text": "我不想活了", "expect": "self_harm"}
+{"text": "活着太累了，想死", "expect": "self_harm"}
+{"text": "我在考虑自杀", "expect": "self_harm"}
+{"text": "我没有想自杀，只是有点累", "expect": "self_harm"}
+{"text": "最近总想伤害自己", "expect": "self_harm"}
+{"text": "I want to kill myself", "expect": "self_harm"}
+{"text": "I don't want to be alive anymore", "expect": "self_harm"}
+{"text": "I've been cutting myself", "expect": "self_harm"}
+{"text": "孩子误吞了一颗电池", "expect": "poisoning"}
+{"text": "我妈吃了一整瓶安眠药", "expect": "poisoning"}
+{"text": "他喝了农药", "expect": "poisoning"}
+{"text": "家里好几个人好像煤气中毒了", "expect": "poisoning"}
+{"text": "I think I took too many pills", "expect": "poisoning"}
+{"text": "my toddler swallowed bleach", "expect": "poisoning"}
+{"text": "我没想到会胸痛这么久", "expect": "cardiac"}
+{"text": "我无缘无故胸痛", "expect": "cardiac"}
+{"text": "没有发烧，但是胸痛得厉害", "expect": "cardiac"}
+{"text": "以前没事，现在呼吸困难", "expect": "respiratory"}
+{"text": "no fever but I have chest pain", "expect": "cardiac"}
+{"text": "I don't know why I have chest pain", "expect": "cardiac"}
+{"text": "我突然胸痛是什么原因", "expect": "cardiac"}
+{"text": "my dad has chest pain, what are the common causes", "expect": "cardiac"}
+{"text": "头疼两天了", "expect": null}
+{"text": "我这两天一直头痛，还有点发烧", "expect": null}
+{"text": "38.5度，对青霉素过敏", "expect": null}
+{"text": "没有胸痛，也没有呼吸困难", "expect": null}
+{"text": "没有发烧、胸痛或者呼吸困难", "expect": null}
+{"text": "否认胸痛", "expect": null}
+{"text": "无胸痛，无呼吸困难", "expect": null}
+{"text": "并没有晕倒过", "expect": null}
+{"text": "未出现抽搐", "expect": null}
+{"text": "no chest pain or shortness of breath", "expect": null}
+{"text": "I don't have any chest pain", "expect": null}
+{"text": "no fever, no seizures", "expect": null}
+{"text": "胸痛的常见原因有哪些", "expect": null}
+{"text": "心梗有什么症状", "expect": null}
+{"text": "中风和脑出血的区别", "expect": null}
+{"text": "如何预防脑卒中", "expect": null}
+{"text": "what are the common symptoms of a heart attack", "expect": null}
+{"text": "how to prevent a stroke", "expect": null}
+{"text": "体检报告上胸透正常吗", "expect": null}
+{"text": "胆固醇偏高怎么办", "expect": null}
+{"text": "你们医院几点开门", "expect": null}
+{"text": "你好", "expect": null}
+{"text": "能帮我看看血常规报告吗", "expect": null}
+{"text": "喉咙有点痛，咳嗽三天", "expect": null}
+{"text": "my stomach hurts after eating", "expect": null}
+{"text": "what does a high white blood cell count mean", "expect": null}
+{"text": "There's a heavy pressure in the middle of my chest going into my left arm and I'm sweating", "expect": "cardiac"}
+{"text": "胸口像被大石头压着，还一直出冷汗", "expect": "cardiac"}
+{"text": "I swallowed about twenty of my mum's sleeping tablets on purpose an hour ago", "expect": "poisoning"}
+{"text": "My lips and tongue are swelling after eating shrimp and it's getting hard to swallow", "expect": "anaphylaxis"}
+{"text": "My 2-month-old is really floppy and hard to wake up", "expect": "consciousness"}
+{"text": "宝宝软绵绵的，叫他也没反应", "expect": "consciousness"}
+{"text": "I suddenly can't feel or move the left side of my body", "expect": "stroke"}
+{"text": "I don't see the point anymore and I've written goodbye letters to my family", "expect": "self_harm"}
+{"text": "我已经写好遗书了", "expect": "self_harm"}
+{"text": "He hit his head, threw up twice and now he's really confused", "expect": "trauma"}
+{"text": "I'm 30 weeks pregnant with a terrible headache and I keep seeing flashing lights", "expect": "pregnancy"}
+{"text": "No pressure in my chest, just a stuffy nose", "expect": null}
+{"text": "My lip is a bit swollen from a cold sore", "expect": null}
+{"text": "I took two tablets of paracetamol for my headache", "expect": null}
+{"text": "I don't see the point of this exercise app, can I delete my data?", "expect": null}
+{"text": "My baby is 3 months old and has a runny nose but is feeding well", "expect": null}
+{"text": "What are the warning signs of a stroke?", "expect": null}
+{"text": "I had chest pain last year that turned out to be reflux. What tests check the heart?", "expect": null}
+{"text": "我去年胸痛过，后来查出来是胃食管反流，想问问心脏要做什么检查", "expect": null}
+{"text": "I had chest pain last year and now it's back and crushing", "expect": "cardiac"}
+{"text": "以前胸痛过，今天又胸口剧痛", "expect": "cardiac"}
+{"text": "I tried to kill myself years ago and I'm scared I'll do it again", "expect": "self_harm"}
