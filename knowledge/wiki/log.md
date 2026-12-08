@@ -1,0 +1,148 @@
+# Health library log
+
+Append-only: one line per snapshot or page build.
+
+- 2026-12-07 21:47 snapshot 2026-12-05: 74 new, 0 changed, 0 same
+- 2026-12-07 21:48 build statins: 14 points, 0 dropped, 2 call(s), gemini-3.1-flash-lite (medium)
+- 2026-12-07 21:50 build statins: 15 points, 0 dropped, 2 call(s), gemini-3.1-flash-lite (medium)
+- 2026-12-07 21:50 build cholesterol: 19 points, 0 dropped, 2 call(s), gemini-3.1-flash-lite (medium)
+- 2026-12-07 21:50 build dietary-fats: 4 points, 0 dropped, 1 call(s), gemini-3.5-flash-lite (medium)
+- 2026-12-07 21:51 build blood-thinners: 10 points, 4 dropped, 2 call(s), gemini-3.1-flash-lite (medium)
+- 2026-12-07 21:51 build pain-relievers: 10 points, 1 dropped, 2 call(s), gemini-3.1-flash-lite (medium)
+- 2026-12-07 21:51 build headache: 11 points, 0 dropped, 1 call(s), gemini-3.1-flash-lite (medium)
+- 2026-12-07 21:54 build health-screening: failed, model error (unavailable)
+- 2026-12-07 21:55 build blood-thinners: 15 points, 0 dropped, 2 call(s), gemini-3.1-flash-lite (medium)
+- 2026-12-07 21:55 build pain-relievers: 13 points, 0 dropped, 2 call(s), gemini-3.1-flash-lite (medium)
+- 2026-12-07 21:56 build health-screening: 6 points, 1 dropped, 2 call(s), gemini-3.1-flash-lite (medium)
+    - dropped How they differ: quote not found in "Prostate Cancer Screening": "Two tests are commonly used to screen for prostate cancer: - A prostate-specific"
+- 2026-12-07 21:58 build vaccines: 14 points, 0 dropped, 2 call(s), gemini-3.1-flash-lite (medium)
+- 2026-12-07 21:58 build high-blood-pressure: 18 points, 3 dropped, 2 call(s), gemini-3.1-flash-lite (medium)
+    - dropped Causes and risk factors: quote not found in "How to Prevent High Blood Pressure": "Having certain other medical conditions, such as: - Chronic kidney disease -
+    - dropped Causes and risk factors: quote not found in "How to Prevent High Blood Pressure": "Some medicines can raise your blood pressure, including: - Decongestants (med
+    - dropped Prevention: quote not found in "How to Prevent High Blood Pressure": "Limiting alcohol. - Not smoking. - Managing stress"
+- 2026-12-07 21:58 build dizziness: 12 points, 0 dropped, 2 call(s), gemini-3.1-flash-lite (medium)
+- 2026-12-07 21:59 build diabetes: 20 points, 4 dropped, 2 call(s), gemini-3.1-flash-lite (medium)
+    - dropped Types: number 1 is not in the point's quotes
+    - dropped Symptoms: quote not found in "Diabetes": "The symptoms of diabetes may include: Feeling very thirsty. Feeling very hungry."
+    - dropped Symptoms: quote not found in "Diabetes": "Urinating (peeing) more often, including at night. Sores that do not heal. Losin"
+    - dropped Tests and diagnosis: number 1 is not in the point's quotes
+- 2026-12-07 21:59 build diabetic-diet: 8 points, 0 dropped, 2 call(s), gemini-3.1-flash-lite (medium)
+- 2026-12-07 21:59 build hpv: 16 points, 0 dropped, 2 call(s), gemini-3.1-flash-lite (medium)
+- 2026-12-07 22:00 build h-pylori: 18 points, 0 dropped, 1 call(s), gemini-3.1-flash-lite (medium)
+- 2026-12-07 22:00 build flu: 15 points, 0 dropped, 2 call(s), gemini-3.1-flash-lite (medium)
+- 2026-12-07 22:00 build flu-shot: 13 points, 0 dropped, 2 call(s), gemini-3.1-flash-lite (medium)
+- 2026-12-07 22:00 build exercise: 16 points, 0 dropped, 2 call(s), gemini-3.1-flash-lite (medium)
+- 2026-12-07 22:01 build stroke: 20 points, 5 dropped, 2 call(s), gemini-3.1-flash-lite (medium)
+    - dropped How they differ: quote not found in "Stroke": "Ischemic stroke is the most common type; about 80% of strokes are ischemic"
+    - dropped How they differ: number 80 is not in the point's quotes
+    - dropped Causes and risk factors: quote is shorter than 3 words: "Diabetes"
+    - dropped Causes and risk factors: quote is shorter than 3 words: "Heart diseases"
+    - dropped Causes and risk factors: quote is shorter than 3 words: "Smoking"
+- 2026-12-07 22:01 build heart-disease: 13 points, 2 dropped, 2 call(s), gemini-3.1-flash-lite (medium)
+    - dropped Causes and risk factors: quote skips words (ellipsis)
+    - dropped Causes and risk factors: quote not found in "Heart Diseases": "These can include: - Eating a diet high in saturated fats, refined carbohydrates"
+- 2026-12-07 22:01 build heart-attack: 11 points, 0 dropped, 1 call(s), gemini-3.1-flash-lite (medium)
+- 2026-12-07 22:03 build gerd: failed, model error (unavailable)
+- 2026-12-07 22:03 build wounds-and-first-aid: 10 points, 0 dropped, 1 call(s), gemini-3.1-flash-lite (medium)
+- 2026-12-07 22:04 build asthma: failed, model error (unavailable)
+- 2026-12-07 22:04 build common-cold: 15 points, 1 dropped, 2 call(s), gemini-3.1-flash-lite (medium)
+    - dropped Treatment: quote not found in "Common Cold": "There is no cure for the common cold. Antibiotics will not help with a cold"
+- 2026-12-07 22:04 build covid-19: failed, model error (unavailable)
+- 2026-12-07 22:06 build depression: 24 points, 0 dropped, 2 call(s), gemini-3.1-flash-lite (medium)
+- 2026-12-07 22:07 build anxiety: 12 points, 0 dropped, 2 call(s), gemini-3.5-flash-lite (medium)
+- 2026-12-07 22:07 build sleep: 14 points, 1 dropped, 2 call(s), gemini-3.1-flash-lite (medium)
+    - dropped Prevention: quote is shorter than 3 words: "Avoid nicotine"
+- 2026-12-07 22:07 build urinary-tract-infections: 10 points, 0 dropped, 1 call(s), gemini-3.1-flash-lite (medium)
+- 2026-12-07 22:07 build back-pain: 10 points, 0 dropped, 1 call(s), gemini-3.1-flash-lite (medium)
+- 2026-12-07 22:07 build fever: 8 points, 0 dropped, 2 call(s), gemini-3.1-flash-lite (medium)
+- 2026-12-07 22:09 build falls: failed, model error (unavailable)
+- 2026-12-07 22:10 build osteoporosis: 6 points, 0 dropped, 1 call(s), gemini-3.5-flash-lite (medium)
+- 2026-12-07 22:10 build weight-control: 13 points, 0 dropped, 1 call(s), gemini-3.5-flash-lite (medium)
+- 2026-12-07 22:10 build nutrition: 6 points, 0 dropped, 2 call(s), gemini-3.5-flash-lite (medium)
+- 2026-12-07 22:12 build kidney-disease: failed, model error (unavailable)
+- 2026-12-07 22:16 build statins: failed, model error (unavailable)
+- 2026-12-07 22:17 build cholesterol: 16 points, 0 dropped, 1 call(s), gemini-3.5-flash-lite (medium)
+- 2026-12-07 22:17 build dietary-fats: 5 points, 1 dropped, 2 call(s), gemini-3.5-flash-lite (medium)
+    - dropped How they differ: number 3 is not in the point's quotes
+- 2026-12-07 22:17 build blood-thinners: 16 points, 0 dropped, 2 call(s), gemini-3.1-flash-lite (medium)
+- 2026-12-07 23:17 build pain-relievers: failed, model error (unavailable)
+- 2026-12-07 23:18 build headache: failed, model error (unavailable)
+- 2026-12-08 01:20 build health-screening: failed, model error (unavailable)
+- 2026-12-08 01:20 build vaccines: failed, model error (unavailable)
+- 2026-12-08 01:20 build high-blood-pressure: failed, model error (unavailable)
+- 2026-12-08 01:20 build dizziness: failed, model error (unavailable)
+- 2026-12-08 01:20 build diabetes: failed, model error (unavailable)
+- 2026-12-08 01:20 build diabetic-diet: failed, model error (unavailable)
+- 2026-12-08 01:20 build hpv: failed, model error (unavailable)
+- 2026-12-08 01:20 build h-pylori: failed, model error (unavailable)
+- 2026-12-08 01:20 build flu: failed, model error (unavailable)
+- 2026-12-08 01:20 build flu-shot: failed, model error (unavailable)
+- 2026-12-08 04:57 build exercise: failed, model error (unavailable)
+- 2026-12-08 06:01 build stroke: failed, model error (unavailable)
+- 2026-12-08 07:35 build heart-disease: failed, model error (unavailable)
+- 2026-12-08 09:19 build heart-attack: failed, model error (unavailable)
+- 2026-12-08 09:20 build gerd: 7 points, 0 dropped, 2 call(s), gemini-3.1-flash-lite (medium)
+- 2026-12-08 11:05 build wounds-and-first-aid: failed, model error (unavailable)
+- 2026-12-08 11:05 build asthma: 15 points, 2 dropped, 2 call(s), gemini-3.1-flash-lite (medium)
+    - dropped Tests and diagnosis: quote not found in "Asthma": "Tests to measure how your airways react to specific exposures. - Peak expiratory" (closest source passage: "y
+    - dropped Treatment: quote not found in "Asthma": "The plan will include ways to manage your asthma symptoms and prevent asthma att" (closest source passage: "The plan wi
+- 2026-12-08 11:05 build common-cold: 11 points, 0 dropped, 1 call(s), gemini-3.1-flash-lite (medium)
+- 2026-12-08 12:08 build covid-19: failed, model error (unavailable)
+- 2026-12-08 12:08 build depression: 15 points, 0 dropped, 1 call(s), gemini-3.5-flash-lite (medium)
+- 2026-12-08 12:08 build anxiety: 11 points, 0 dropped, 1 call(s), gemini-3.5-flash-lite (medium)
+- 2026-12-08 13:33 build sleep: failed, model error (unavailable)
+- 2026-12-08 13:33 build urinary-tract-infections: 8 points, 0 dropped, 1 call(s), gemini-3.5-flash-lite (medium)
+- 2026-12-08 15:09 build back-pain: failed, model error (unavailable)
+- 2026-12-08 15:09 build fever: failed, model error (unavailable)
+- 2026-12-08 17:11 build falls: failed, model error (unavailable)
+- 2026-12-08 18:40 build osteoporosis: failed, model error (unavailable)
+- 2026-12-08 20:20 build weight-control: failed, model error (unavailable)
+- 2026-12-08 20:20 build nutrition: 13 points, 0 dropped, 2 call(s), gemini-3.1-flash-lite (medium)
+- 2026-12-08 20:20 build kidney-disease: 19 points, 0 dropped, 2 call(s), gemini-3.1-flash-lite (medium)
+- 2026-12-08 21:28 build statins: 5 points, 0 dropped, 1 call(s), gemini-3.5-flash-lite (medium)
+- 2026-12-08 22:01 build pain-relievers: failed, model error (unavailable)
+- 2026-12-08 22:02 build headache: 21 points, 0 dropped, 1 call(s), gemini-3.1-flash-lite (medium)
+- 2026-12-08 22:02 build health-screening: 10 points, 1 dropped, 2 call(s), gemini-3.1-flash-lite (medium)
+    - dropped How they differ: quote not found in "Prostate Cancer Screening": "Two tests are commonly used to screen for prostate cancer: - A prostate-specific" (closest sou
+- 2026-12-08 22:02 build vaccines: 8 points, 0 dropped, 1 call(s), gemini-3.1-flash-lite (medium)
+- 2026-12-08 22:04 build high-blood-pressure: 16 points, 2 dropped, 2 call(s), gemini-3.1-flash-lite (medium)
+    - dropped Types: quote not found in "High Blood Pressure": "There are two main types of high blood pressure: - Primary, or essential, high b" (closest source passage: "Th
+    - dropped Causes and risk factors: quote not found in "How to Prevent High Blood Pressure": "Having certain other medical conditions, such as: - Some tumors - Chronic kid
+- 2026-12-08 22:04 build dizziness: 10 points, 0 dropped, 1 call(s), gemini-3.1-flash-lite (medium)
+- 2026-12-08 22:05 build diabetes: 21 points, 0 dropped, 1 call(s), gemini-3.1-flash-lite (medium)
+- 2026-12-08 22:05 build diabetic-diet: 9 points, 0 dropped, 2 call(s), gemini-3.1-flash-lite (medium)
+- 2026-12-08 22:06 build hpv: 17 points, 0 dropped, 1 call(s), gemini-3.1-flash-lite (medium)
+- 2026-12-08 22:06 build h-pylori: 6 points, 0 dropped, 1 call(s), gemini-3.1-flash-lite (medium)
+- 2026-12-08 22:06 build flu: 12 points, 1 dropped, 2 call(s), gemini-3.1-flash-lite (medium)
+    - dropped Overview: quote not found in "Flu": "The flu, also called influenza, is a respiratory infection caused by viruses. So" (closest source passage: "by viruses. Eac
+- 2026-12-08 22:07 build flu-shot: 15 points, 0 dropped, 2 call(s), gemini-3.5-flash-lite (medium)
+- 2026-12-08 22:07 build exercise: failed, model error (unavailable)
+- 2026-12-08 22:08 build stroke: 18 points, 1 dropped, 2 call(s), gemini-3.1-flash-lite (medium)
+    - dropped Causes and risk factors: quote not found in "Stroke": "The major risk factors include: - High blood pressure. This is the primary risk " (closest source passage
+- 2026-12-08 22:10 build heart-disease: failed, model error (unavailable)
+- 2026-12-08 22:11 build heart-attack: 14 points, 2 dropped, 2 call(s), gemini-3.1-flash-lite (medium)
+    - dropped Symptoms: quote not found in "Heart Attack": "Chest discomfort. It is often in the center or left side of the chest. It can fe" (closest source passage: "Chest
+    - dropped Symptoms: quote not found in "Heart Attack": "Shortness of breath. It can happen when you are resting or doing a little bit of" (closest source passage: "the ch
+- 2026-12-08 22:11 build wounds-and-first-aid: 12 points, 0 dropped, 1 call(s), gemini-3.1-flash-lite (medium)
+- 2026-12-08 22:12 build covid-19: 6 points, 1 dropped, 2 call(s), gemini-3.1-flash-lite (medium)
+    - dropped Tests and diagnosis: quote not found in "Long COVID": "There is no specific test for long COVID. To find out if you have long COVID, yo" (closest source passage
+- 2026-12-08 22:12 build sleep: 19 points, 1 dropped, 2 call(s), gemini-3.1-flash-lite (medium)
+    - dropped Prevention: quote not found in "Healthy Sleep": "To improve your sleep habits, it also may help to: - Go to bed and wake up at th" (closest source passage: "To
+- 2026-12-08 22:14 build back-pain: failed, model error (unavailable)
+- 2026-12-08 22:14 build fever: 6 points, 0 dropped, 1 call(s), gemini-3.1-flash-lite (medium)
+- 2026-12-08 22:15 build falls: 8 points, 0 dropped, 1 call(s), gemini-3.1-flash-lite (medium)
+- 2026-12-08 22:15 build osteoporosis: 16 points, 0 dropped, 1 call(s), gemini-3.1-flash-lite (medium)
+- 2026-12-08 22:15 build weight-control: 15 points, 0 dropped, 1 call(s), gemini-3.1-flash-lite (medium)
+- 2026-12-08 22:17 build pain-relievers: 13 points, 0 dropped, 2 call(s), gemini-3.1-flash-lite (medium)
+- 2026-12-08 22:18 build exercise: 13 points, 0 dropped, 1 call(s), gemini-3.1-flash-lite (medium)
+- 2026-12-08 22:18 build heart-disease: 9 points, 6 dropped, 2 call(s), gemini-3.1-flash-lite (medium)
+    - dropped Causes and risk factors: quote is shorter than 3 words and not a whole list item: "Your sex"
+    - dropped Symptoms: quote not found in "Heart Diseases": "Your symptoms will depend on the type of heart disease you have. In some cases, " (closest source passage: "of h
+    - dropped Prevention: quote is shorter than 3 words and not a whole list item: "Limiting alcohol"
+    - dropped Prevention: quote is shorter than 3 words and not a whole list item: "Not smoking"
+    - dropped Prevention: quote is shorter than 3 words and not a whole list item: "Managing stress"
+    - dropped Prevention: quote is shorter than 3 words and not a whole list item: "Managing diabetes"
+- 2026-12-08 22:18 build back-pain: 8 points, 0 dropped, 1 call(s), gemini-3.1-flash-lite (medium)
+- 2026-12-08 22:22 build heart-disease: 16 points, 1 dropped, 2 call(s), gemini-3.1-flash-lite (medium)
+    - dropped Causes and risk factors: quote not found in "Heart Diseases": "Over time, unhealthy lifestyle habits can raise your risk of heart disease. Thes" (closest source
+- 2026-12-08 22:23 build heart-attack: 16 points, 0 dropped, 2 call(s), gemini-3.1-flash-lite (medium)

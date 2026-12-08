@@ -22,6 +22,7 @@ LLMRole = Literal[
     "estimate",
     "summary",
     "visit",
+    "library",
 ]
 
 
@@ -60,6 +61,9 @@ class Settings(BaseSettings):
     # Conversation titles and summaries: background calls after a turn, light model.
     model_summary: str | None = "gemini-3.5-flash-lite"
     model_visit: str | None = None  # doctor summary: the main model (falls back as usual)
+    # Health library pages (offline build, `python -m inquiry.library build`): written from
+    # MedlinePlus summaries, then checked in code (quotes, numbers, doses) and reviewed.
+    model_library: str | None = "gemini-3.5-flash-lite"
     # Semantic search over past-conversation summaries (pgvector). Off without a key.
     memory_search: bool = True
     embedding_model: str = "gemini-embedding-001"
@@ -83,6 +87,7 @@ class Settings(BaseSettings):
     thinking_estimate: ThinkingLevel = "low"
     thinking_summary: ThinkingLevel = "low"
     thinking_visit: ThinkingLevel = "medium"  # the doctor summary
+    thinking_library: ThinkingLevel = "medium"
 
     # Thinking tokens count toward max_output_tokens on Gemini, so leave headroom.
     llm_max_output_tokens: int = 16384

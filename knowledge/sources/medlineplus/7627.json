@@ -1,0 +1,35 @@
+{
+  "id": "7627",
+  "title": "COVID-19 Testing",
+  "url": "https://medlineplus.gov/covid19testing.html",
+  "snapshot": "2026-12-05",
+  "date_created": "11/09/2020",
+  "also_called": [
+    "COVID-19 antibody test",
+    "COVID-19 viral test",
+    "SARS-CoV-2 testing"
+  ],
+  "see_references": [
+    "SARS-CoV-2 Testing"
+  ],
+  "groups": [
+    "Diagnostic Tests and Screenings"
+  ],
+  "related": [
+    {
+      "id": "3181",
+      "title": "COVID-19 (Coronavirus Disease 2019)"
+    },
+    {
+      "id": "7647",
+      "title": "COVID-19 Vaccines"
+    },
+    {
+      "id": "7807",
+      "title": "Long COVID"
+    }
+  ],
+  "credit": "Centers for Disease Control and Prevention",
+  "text": "COVID-19 (coronavirus disease 2019) is a disease caused by a virus called SARS-CoV-2. There are two types of tests for this virus:\n- A viral test tells you if you have a current infection. Viral tests can either be rapid tests or laboratory tests:\n- Rapid tests can be done in minutes. They are often antigen tests, which look for specific proteins from the virus. Some rapid tests are self-tests which you can do at home.\n- Laboratory tests can take days to complete and include PCR tests.\n- An antibody (serology) test might tell you if you had a past infection.\nIf you need a COVID-19 test, you can:\n- Buy a self-test online or at a store. Make sure that the test you buy has been authorized by the U.S. Food and Drug Administration (FDA).\n- Check your state or local health department's website for information on testing in your area.\n- Contact your health care provider.\nEven if your COVID-19 viral test is negative (the test did not detect the virus), you should still take steps to protect yourself and others.",
+  "sha256": "b11198daa027f0128e83563448e4ee186131dc83230819ab934b0d89fa34a7d4"
+}

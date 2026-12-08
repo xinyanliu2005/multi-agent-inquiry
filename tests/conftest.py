@@ -117,6 +117,7 @@ class FakeLLM:
         contents: list[dict[str, Any]],
         schema: type[T],
         thinking: str,
+        max_output_tokens: int | None = None,
     ) -> T:
         self.calls.append(
             {"label": label, "model": model, "system": system, "contents": list(contents)}

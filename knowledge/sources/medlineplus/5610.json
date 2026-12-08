@@ -1,0 +1,38 @@
+{
+  "id": "5610",
+  "title": "Body Weight",
+  "url": "https://medlineplus.gov/bodyweight.html",
+  "snapshot": "2026-12-05",
+  "date_created": "08/24/2010",
+  "also_called": [],
+  "see_references": [
+    "BMI",
+    "Overweight",
+    "Underweight"
+  ],
+  "groups": [
+    "Food and Nutrition",
+    "Metabolic Problems"
+  ],
+  "related": [
+    {
+      "id": "5461",
+      "title": "Malnutrition"
+    },
+    {
+      "id": "61",
+      "title": "Obesity"
+    },
+    {
+      "id": "4077",
+      "title": "Obesity in Children"
+    },
+    {
+      "id": "480",
+      "title": "Weight Control"
+    }
+  ],
+  "credit": "NIH: National Heart, Lung, and Blood Institute",
+  "text": "What is body weight?\nBody weight is the total mass of your body. Keeping track of your weight is one way to check for changes in your health, but it can't tell you the whole story. That's because your weight includes muscle, bone, fat, and water. Also, everyday factors can play a role in your weight, such as your:\n- Diet\n- Activity level\n- Stress level\n- Sleep habits\n- Family history and genetics\n- Age\nWhat factors help determine a healthy body weight?\nA healthy weight is more than just a number on the scale. It's about feeling good, having energy, and lowering your risk of disease. Your health care provider can help you determine a healthy body weight based on several factors. These include your:\n- Body Mass Index (BMI). BMI is a measure of how much you weigh compared to how tall you are. The higher your BMI, the higher your risk for certain diseases. BMI does not distinguish between fat, muscle, and bone mass. It also may overestimate body fat in athletes or those with a muscular build, or underestimate body fat in older persons or others who have lost muscle.\n- Waist circumference. If most of your body fat is around your abdomen (belly) rather than your hips, you may be at a higher risk for heart disease and type 2 diabetes.\n- Health history. Your health care provider will likely consider your risk factors for diseases and health conditions, such as having high cholesterol, in determining your healthy body weight.\nWhat are body weight ranges?\nHaving a healthy body weight may lower your chance of developing certain health problems. Carrying too much or too little weight can affect your health. Ranges of body weight include:\n- Underweight. Your weight is lower than it should be for your health.\n- Normal. Your weight is within a healthy range.\n- Overweight. Your weight is greater than it should be for your health.\n- Obese. Your body fat is greater than it should be for your health.\nBody weight needs can be different at different ages. For children, weight and growth are tracked over time based on their age. For older adults, keeping muscle and strength is key, and sudden weight loss should always be checked by your provider.\nWhat if I have a sudden gain or loss of weight?\nTalk to your provider if you're losing or gaining weight without trying. A sudden, unexpected change in weight can be a sign of a medical problem.\nCauses for sudden weight loss can include:\n- Thyroid problems\n- Cancer\n- Infectious diseases\n- Digestive diseases\n- Certain medicines\nCauses for sudden weight gain can include:\n- Certain medicines\n- Thyroid problems\n- Heart failure\n- Kidney disease\n- Liver disease\nHow can I maintain a healthy body weight?\nMaintaining a healthy body weight can improve energy, sleep, and overall wellbeing. Talk to your provider about what a healthy weight would be for you. If they recommend that you gain or lose weight, they might refer you to a dietician for support. A dietician is a professional who has special training to help you learn the best way to eat.\n- Good nutrition and exercise can help in losing weight. Even a small change in weight can lower your risk of developing certain diseases.\n- Eating extra calories within a well-balanced diet and treating any underlying medical problems can help you gain weight.\nFocus on your health, not just the number on the scale. With daily healthy habits and self-compassion, you can support lasting improvements in your overall wellbeing.",
+  "sha256": "bca0e6c39aff20888f71d90e04addfd2abe4a93d5a3da105d75c38d20b3ecc01"
+}

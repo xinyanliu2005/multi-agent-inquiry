@@ -801,7 +801,91 @@ Two clients use the same API. The Streamlit UI (§14.1) came first. The React cl
 
 CI builds it (`npm ci`, `npm audit`, strict `tsc`, `vite build`), and the `api` image builds it in a Node stage.
 
-## 15. Roadmap
+## 15. Health library (trial, 2026-12-07)
+
+An LLM-maintained wiki in the style of Karpathy's "LLM wiki" pattern. A model writes a library of linked health pages offline from trusted sources, and code keeps them honest. It is meant to sit in front of the Health Librarian's live MedlinePlus search. **Trial scope:** build, lint and an eval. No agent reads the library yet, and nothing in a patient's turn changes.
+
+**Why.** The Librarian searches MedlinePlus live: 3 short summaries per search, every word must match ("statins side effects mechanism" → nothing), an 80/min cap, and a network call per question. A library built in advance can be searched by meaning, combine several topics on one page, and answer without the live call.
+
+**Layers** (`knowledge/`, rules in `knowledge/SCHEMA.md`):
+
+| Layer | Files | Written by |
+|---|---|---|
+| Sources | `sources/medlineplus/<topic id>.json` | `snapshot`, from NLM's daily health-topics XML: summary as plain text, SHA-256, snapshot date, other names, groups, related topics, agency credit split off |
+| Plan | `topics.json` | people: 36 pages, each from 1 to 5 topics, with the reason it exists (an eval case or a common question) |
+| Pages | `wiki/<id>.md` | `build` (a model), then reviewers. Markdown with YAML front matter: points under fixed headings, each ending in footnotes that quote the source word for word |
+| Index, log | `wiki/index.md`, `wiki/log.md` | regenerated catalog; append-only history, including every dropped point |
+
+**Rights.** MedlinePlus topic summaries are public domain. Drug monographs, linked "site" resources and images are copyrighted and never stored. Pages credit MedlinePlus.gov as NLM asks. MyHealthfinder must be shown unaltered, so it is not a source; screenings stay with `get_preventive_checklist`.
+
+**Ingest (`build`).**
+1. One structured call per page (`prompts/library_page.md`, frozen; sources as tagged data, `<`/`>` neutralized).
+2. Code checks every point:
+   - each quote's words appear in the cited source in the same order (case, punctuation and line breaks ignored), with at least 3 words and no ellipsis;
+   - every number in the point appears in its quotes;
+   - no doses (lab units like mg/dL are allowed);
+   - known headings in order, at most 8 points per section, a short summary with no numbers, and see-also links only to real pages.
+3. A failing draft gets one rewrite listing its problems, each misquote with the closest source passage, and a second rewrite if a Symptoms or When to get medical help point would be lost. Points that still fail are dropped, never kept, and recorded in the page's `dropped` and the log.
+4. Hedging is off and the timeout is 120 s, because a page takes 10 to 30 s. The page records the model that actually answered and the prompt version. A plain `build` redoes missing pages, pages with a changed source, and pages written with an older prompt, retrying model failures in two later passes.
+
+**Lint.** It runs as a CLI and in pytest (`test_the_committed_library_passes_lint`).
+- Errors: unparsable pages, quotes or numbers no longer supported, doses, broken links, sources missing from the snapshot, a stale index.
+- Warnings:
+  - stale pages (source hash changed: rebuild; until then the app should search live);
+  - pages written with an older prompt;
+  - pages that lost points from a safety section;
+  - unbuilt plan pages, pages nothing links to, and unreviewed pages.
+
+**What code can't check.** A quote proves the source says something close by, not that the point says the same thing. The first page built dropped a caveat: "can lead to a serious problem or death" for the source's "or, in rare cases, even cause death". So the prompt now requires keeping qualifiers. `evals/run_library.py` has a different model judge every point against its quotes, and clinician review (`reviewed_by`) gates production use.
+
+**Findings from the build.**
+- **Character matching was too strict.** Matching quotes character by character dropped the Blood thinners page's entire "call your provider if you have any sign of serious bleeding" list: 4 points, the most safety-relevant ones. The model had quoted the bullets as "a, b, c". Matching by word sequence fixed it (15 points, none dropped) without loosening "word for word".
+- **The remaining misquotes were real.** The model skipped list items or sentences, replaced "This" with what it referred to, or joined two sentences from different places. So a misquote's problem message now carries the closest source passage, and a short quote may be a whole bullet ("Smoking").
+- **Dropping points could remove the most important content.** Two misquoted bullets left the Heart attack page without chest discomfort or shortness of breath. Now:
+  - a page that would lose Symptoms or When to get medical help points gets a second rewrite (after it, 16 points, none dropped);
+  - drops are recorded in the page's `dropped` front matter;
+  - lint warns about any page that lost safety points.
+- **Pages can be faithful and still incomplete.** The Pain relievers page left out "it's common for people to take too much [acetaminophen] accidentally". So the prompt puts safety cautions first, and the judge lists missing cautions.
+- **The free tier is unreliable for batch work.** One overnight rebuild lost 26 of 36 pages to 503s and timeouts. Pages now record their prompt version (`prompt`), so `build` redoes outdated ones, and failed pages get two more passes two minutes apart. The next run recovered every failure.
+
+**Trial results (2026-12-08).**
+- **Build:** 36 pages and 452 points: 29 pages written by `gemini-3.1-flash-lite`, 7 by `gemini-3.5-flash-lite` (the fallback chain answered most). Lint reports 0 errors.
+- **Faithfulness:** partial. The first eval run judged 15 of 36 pages with `gemini-3.6-flash`/`3.5-flash` before their daily quotas ran out, and only its counts survived (the script now saves after each page):
+
+  | Points judged | Supported | Partly | Unsupported | Unsafe | Missing cautions |
+  |---|---|---|---|---|---|
+  | 166 | 154 (93%) | 12 (7%) | 0 | 0 | 13, on 8 of the 15 pages |
+
+  The second run's judges (`3.8-flash`, `3.7-flash`) returned 503s, and those failures used up their 20-a-day quotas. The rest waits for the quota reset (`run_library.py --resume <file> --skip-retrieval`).
+- **Retrieval:** 34 synthetic questions, 26 covered by the library and 8 not. The router's real search terms were used for the lexical and live methods.
+
+  | Method | Right page in top 3 | At top 1 | Extra call | p50 |
+  |---|---|---|---|---|
+  | MedlinePlus live (today's prefetch) | 20 of 26 | – | HTTP | 831 ms |
+  | Library, lexical (BM25 on router terms) | 25 of 26 | 24 | none | 0.8 ms |
+  | Library, semantic (question embedding) | 26 of 26 | 25 | embedding | 511 ms |
+
+  Notes on the live baseline:
+  - 3 of its 6 misses weren't Librarian prefetches in production: the router sent two questions elsewhere and gave no terms for the screenings one. Counted that way, it found a relevant topic for 21 of 23 (its "Heart Health Tests" is relevant but not a library source).
+  - Its real misses were "ibuprofen acetaminophen" (it returned Gout, Fever, Medicines and Children) and "fever adults" (Diarrhea, Valley Fever, Acute Bronchitis).
+  - Lexical search missed "laceration stitches", which needs a synonym.
+- **Knowing when to fall back is the open problem.**
+  - Semantic scores: questions outside the library scored 0.759–0.804, and correct pages 0.799–0.94. A 0.80 cutoff keeps 25 of 25 and rejects 7 of 8, with no margin: "celiac diet" scored 0.804 on Diabetic diet.
+  - Lexical scores: 5 of 8 outside questions scored 0, and the rest 2.9–4.9, against at least 4.9 for correct pages.
+  - Neither score is a safe switch yet.
+- **Speed is not the main gain.** A lexical lookup saves about 0.8 s against the live search, while the Librarian's first word takes 9.5 s (§10.3).
+
+**Conclusion so far.**
+- **What works:** grounded pages, with quotes verified in code and no unsupported or unsafe point among those judged, plus better retrieval than live search for covered topics.
+- **What doesn't yet:** pages miss safety cautions (8 of 15 judged pages), and fallback detection has no margin.
+- **Before any agent reads the library:**
+  1. A code check that every caution sentence in a source (911, "call your provider", "too much", side effects) is quoted by some point.
+  2. More out-of-library cases to calibrate the fallback, combining lexical, semantic and topic-name matches.
+  3. The full judge run.
+  4. Clinician review.
+  5. Then an A/B of the Librarian on `run_quality.py`.
+
+## 16. Roadmap
 
 Phases and checkboxes are tracked in [CLAUDE.md](../CLAUDE.md#roadmap--status). Each phase ends with something demoable:
 

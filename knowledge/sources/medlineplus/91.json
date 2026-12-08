@@ -1,0 +1,58 @@
+{
+  "id": "91",
+  "title": "Kidney Diseases",
+  "url": "https://medlineplus.gov/kidneydiseases.html",
+  "snapshot": "2026-12-05",
+  "date_created": "01/01/1999",
+  "also_called": [
+    "Renal diseases"
+  ],
+  "see_references": [
+    "Nephritis",
+    "Renal Diseases"
+  ],
+  "groups": [
+    "Kidneys and Urinary System"
+  ],
+  "related": [
+    {
+      "id": "5987",
+      "title": "Chronic Kidney Disease"
+    },
+    {
+      "id": "1559",
+      "title": "Diabetes and Kidney Disease"
+    },
+    {
+      "id": "301",
+      "title": "Kidney Cancer"
+    },
+    {
+      "id": "5808",
+      "title": "Kidney Cysts"
+    },
+    {
+      "id": "302",
+      "title": "Kidney Failure"
+    },
+    {
+      "id": "1224",
+      "title": "Kidney Stones"
+    },
+    {
+      "id": "6382",
+      "title": "Kidney Tests"
+    },
+    {
+      "id": "1299",
+      "title": "Kidney Transplantation"
+    },
+    {
+      "id": "4889",
+      "title": "Urine and Urination"
+    }
+  ],
+  "credit": "NIH: National Institute of Diabetes and Digestive and Kidney Diseases",
+  "text": "You have two kidneys, each about the size of your fist. They are near the middle of your back, just below the rib cage. Inside each kidney there are about a million tiny structures called nephrons. They filter your blood. They remove wastes and extra water, which become urine. The urine flows through tubes called ureters. It goes to your bladder, which stores the urine until you go to the bathroom.\nMost kidney diseases attack the nephrons. This damage may leave kidneys unable to remove wastes. Causes can include genetic problems, injuries, or medicines. You have a higher risk of kidney disease if you have diabetes, high blood pressure, or a close family member with kidney disease. Chronic kidney disease damages the nephrons slowly over several years. Other kidney problems include:\n- Cancer\n- Cysts\n- Stones\n- Infections\nYour doctor can do blood and urine tests to check if you have kidney disease. If your kidneys fail, you will need dialysis or a kidney transplant.",
+  "sha256": "c8fc71a816db1f3b954f66a191342dd9fcb58be69ef30c69cba03974dff58637"
+}

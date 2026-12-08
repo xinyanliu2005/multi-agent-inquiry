@@ -1,0 +1,34 @@
+{
+  "id": "448",
+  "title": "Urinary Tract Infections",
+  "url": "https://medlineplus.gov/urinarytractinfections.html",
+  "snapshot": "2026-12-05",
+  "date_created": "07/01/1999",
+  "also_called": [
+    "UTI"
+  ],
+  "see_references": [
+    "Bladder Infections",
+    "Infections, Bladder",
+    "Kidney Infections",
+    "Pyelonephritis",
+    "UTI"
+  ],
+  "groups": [
+    "Kidneys and Urinary System",
+    "Infections"
+  ],
+  "related": [
+    {
+      "id": "164",
+      "title": "Bladder Diseases"
+    },
+    {
+      "id": "6355",
+      "title": "Urinalysis"
+    }
+  ],
+  "credit": "NIH: National Institute of Diabetes and Digestive and Kidney Diseases",
+  "text": "The urinary system is the body's drainage system for removing wastes and extra water. It includes two kidneys, two ureters, a bladder, and a urethra. Urinary tract infections (UTIs) are the second most common type of infection in the body.\nYou may have a UTI if you notice:\n- Pain or burning when you urinate\n- Fever, tiredness, or shakiness\n- An urge to urinate often\n- Pressure in your lower belly\n- Urine that smells bad or looks cloudy or reddish\n- Pain in your back or side below the ribs\nPeople of any age or sex can get UTIs. But about four times as many women get UTIs as men. You're also at higher risk if you have diabetes, need a tube to drain your bladder, or have a spinal cord injury.\nIf you think you have a UTI it is important to see your doctor. Your doctor can tell if you have a UTI with a urine test. Treatment is with antibiotics.",
+  "sha256": "968713bc47e4e9bd560f0bd4b6cba39ea6e44d6a659ae388f59c567f0a8f869b"
+}

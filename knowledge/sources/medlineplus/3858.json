@@ -1,0 +1,61 @@
+{
+  "id": "3858",
+  "title": "Wounds and Injuries",
+  "url": "https://medlineplus.gov/woundsandinjuries.html",
+  "snapshot": "2026-12-05",
+  "date_created": "06/01/2004",
+  "also_called": [
+    "Traumatic injuries"
+  ],
+  "see_references": [
+    "Accidents",
+    "Injuries",
+    "Lacerations"
+  ],
+  "groups": [
+    "Skin, Hair and Nails",
+    "Injuries and Wounds",
+    "Safety Issues"
+  ],
+  "related": [
+    {
+      "id": "1621",
+      "title": "Bruises"
+    },
+    {
+      "id": "535",
+      "title": "Child Safety"
+    },
+    {
+      "id": "6280",
+      "title": "Electrical Injuries"
+    },
+    {
+      "id": "1661",
+      "title": "Falls"
+    },
+    {
+      "id": "240",
+      "title": "First Aid"
+    },
+    {
+      "id": "5607",
+      "title": "Foreign Bodies"
+    },
+    {
+      "id": "485",
+      "title": "Safety"
+    },
+    {
+      "id": "3195",
+      "title": "Scars"
+    },
+    {
+      "id": "426",
+      "title": "Surgery"
+    }
+  ],
+  "credit": "",
+  "text": "An injury is damage to your body. It is a general term that refers to harm caused by accidents, falls, hits, weapons, and more. In the U.S., millions of people injure themselves every year. These injuries range from minor to life-threatening. Injuries can happen at work or play, indoors or outdoors, driving a car, or walking across the street.\nWounds are injuries that break the skin or other body tissues. They include cuts, scrapes, scratches, and punctured skin. They often happen because of an accident, but surgery, sutures, and stitches also cause wounds. Minor wounds usually aren't serious, but it is important to clean them. Serious and infected wounds may require first aid followed by a visit to your doctor. You should also seek attention if the wound is deep, you cannot close it yourself, you cannot stop the bleeding or get the dirt out, or it does not heal.\nOther common types of injuries include:\n- Animal bites\n- Bruises\n- Burns\n- Dislocations\n- Electrical injuries\n- Fractures (broken bones)\n- Sprains and strains",
+  "sha256": "404b9d9d31ddaf25b382d72e60f201ff0bf5898ae89ea7ca32f7725e13a40cb6"
+}

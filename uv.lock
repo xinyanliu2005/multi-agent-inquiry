@@ -523,6 +523,7 @@ dependencies = [
     { name = "pyjwt", extra = ["crypto"] },
     { name = "pypdf" },
     { name = "python-multipart" },
+    { name = "pyyaml" },
     { name = "uvicorn", extra = ["standard"] },
 ]
 
@@ -558,6 +559,7 @@ requires-dist = [
     { name = "pyjwt", extras = ["crypto"], specifier = ">=2.15.1" },
     { name = "pypdf", specifier = ">=7.1.1" },
     { name = "python-multipart", specifier = ">=0.0.34" },
+    { name = "pyyaml", specifier = ">=6.0.4" },
     { name = "streamlit", extras = ["auth"], marker = "extra == 'ui'", specifier = ">=1.67.0" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.54.0" },
 ]

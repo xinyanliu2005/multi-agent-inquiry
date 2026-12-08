@@ -1,0 +1,35 @@
+{
+  "id": "6248",
+  "title": "Ischemic Stroke",
+  "url": "https://medlineplus.gov/ischemicstroke.html",
+  "snapshot": "2026-12-05",
+  "date_created": "08/19/2015",
+  "also_called": [
+    "Embolic Stroke",
+    "Thrombotic stroke"
+  ],
+  "see_references": [
+    "Carotid Endarterectomy"
+  ],
+  "groups": [
+    "Blood, Heart and Circulation",
+    "Brain and Nerves"
+  ],
+  "related": [
+    {
+      "id": "6263",
+      "title": "Hemorrhagic Stroke"
+    },
+    {
+      "id": "8",
+      "title": "Stroke"
+    },
+    {
+      "id": "5914",
+      "title": "Stroke Rehabilitation"
+    }
+  ],
+  "credit": "NIH: National Institute of Neurological Disorders and Stroke",
+  "text": "What is an ischemic stroke?\nA stroke happens when there is a loss of blood flow to part of the brain. Your brain cells cannot get the oxygen and nutrients they need from blood, and they start to die within a few minutes. This can cause lasting brain damage, long-term disability, or even death.\nThere are two main types of strokes, ischemic and hemorrhagic. Ischemic stroke is the more common type. An ischemic stroke happens when a blood clot blocks a blood vessel in the brain. Quick treatment can save a life and improve the chances of recovery.\nWhat causes an ischemic stroke?\nIschemic strokes are usually caused by one or more of the following:\n- A blood clot. A clot can form in an artery that supplies the brain (thrombosis), or it can travel from another part of the body (embolism).\n- Atherosclerosis. A disease in which plaque, a sticky substance made up of cholesterol, fat, and other substances, builds up inside your arteries.\n- Irregular heart rhythms. Conditions like atrial fibrillation can cause clots to form in the heart, which may travel to the brain.\n- Other heart and blood conditions. Such as heart valve diseases or sickle cell disease.\nA transient ischemic attack (TIA) is caused by a brief blockage of blood flow to the brain. It usually lasts a few minutes. Having a TIA can mean you are at risk for having a more serious stroke.\nWhat are the symptoms of ischemic stroke?\nSymptoms of stroke often happen suddenly. They include:\n- Sudden numbness or weakness of the face, arm or leg (especially on one side of the body)\n- Sudden confusion, trouble speaking or understanding speech\n- Sudden trouble seeing in one or both eyes\n- Sudden trouble walking, dizziness, loss of balance or coordination\n- Sudden severe headache with no known cause\nIf you think someone is having a stroke, the F.A.S.T. test can help you remember what to look for. Think \"FAST\" and look for:\n- Face drooping on one side when smiling.\n- Arm weakness that occurs when the arms are raised, and one arm drifts downward.\n- Speech is slurred or strange.\n- Time to call 911.\nHow is an ischemic stroke diagnosed?\nTo make a diagnosis, your health care provider may do a physical exam, ask about your symptoms and medical history, and use imaging tests. Other heart tests may be done to help find the cause of the stroke.\nHow is an ischemic stroke treated?\nIt is important to treat strokes as quickly as possible. The most common treatments include:\n- Medicines such as blood thinners or thrombolytics (which break up and dissolve existing clots) may be used to prevent or treat ischemic stroke.\n- Surgery or stenting may be used to open narrowed arteries or remove plaque build-up from the carotid arteries, which supply blood to the brain.\nAfter treatment, rehabilitation can help you regain lost skills and independence. Your provider may also order other medicines to manage your blood pressure,cholesterol, or other health problems such as diabetes that may increase your risk for stroke.\nCan an ischemic stroke be prevented?\nThe best way to prevent stroke is by making heart-healthy lifestyle changes to lower your risk. If lifestyle changes aren't enough, your provider may prescribe medicine to help manage your risk factors.",
+  "sha256": "96bc5d8fbd8f0559ad9678dae1a48b11a622e791b9c410e6b9284935ae4dbf2a"
+}

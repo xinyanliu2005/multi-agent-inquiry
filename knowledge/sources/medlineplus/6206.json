@@ -1,0 +1,31 @@
+{
+  "id": "6206",
+  "title": "Cervical Cancer Screening",
+  "url": "https://medlineplus.gov/cervicalcancerscreening.html",
+  "snapshot": "2026-12-05",
+  "date_created": "11/04/2014",
+  "also_called": [],
+  "see_references": [],
+  "groups": [
+    "Cancers",
+    "Women",
+    "Female Reproductive System"
+  ],
+  "related": [
+    {
+      "id": "111",
+      "title": "Cervical Cancer"
+    },
+    {
+      "id": "1715",
+      "title": "HPV"
+    },
+    {
+      "id": "5321",
+      "title": "Women's Health Checkup"
+    }
+  ],
+  "credit": "NIH: National Cancer Institute",
+  "text": "What is cervical cancer screening?\nCervical cancer is cancer that starts in the cells of the cervix. The cervix is part of the female reproductive system. It is the lower, narrow end of the uterus (womb), which opens into the vagina (birth canal). Cervical cancer screening is an important part of routine health care for people who have a cervix.\nCervical cancer screening tests look for cancer before you have any symptoms. Cervical cancer usually develops slowly. Before cervical cells become cancer, they start to look abnormal. These cells are called \"precancers\". If they aren't destroyed or removed, they may become cancer cells that grow out of control and spread to other parts of your body.\nScreening can help find abnormal cells so you can get treatment to prevent cervical cancer. These tests can also help to find cervical cancer early when it's usually easier to treat.\nWhat tests screen for cervical cancer?\nCervical cancer screening is usually part of a woman's health checkup during a pelvic exam. These tests use a sample of cervical cells that your health care provider collects with a swab:\n- A Pap test (also called a Pap smear or cervical cytology) checks for abnormal cells so they can be treated before they become cancer.\n- An HPV (human papillomavirus) test checks for certain HPV infections that can cause cancer. HPV is a group of viruses that spread through sexual contact. The types that cause cancer are called \"high-risk HPV.\"\n- The HPV/Pap cotest uses an HPV and Pap test together to check for both high-risk HPV and cervical cell changes.\nIf your screening tests are abnormal, your provider may do more tests, such as a biopsy. How often you should be screened for cervical cancer and which tests you should get will depend on your age and health history.\nWhat are the possible benefits and harms of cervical cancer screening?\nCervical cancer screening saves lives. Screening can detect cervical changes early, lowering your chance of dying from cervical cancer. But, cervical cancer screening has potential harms.\nThe possible harms of cervical cancer screening include:\nThe results can sometimes be wrong.\n- Getting a false-positive result means that your test results appear abnormal, but there are no precancerous or cancerous cells. A false-positive may lead to:\n- Worry while you have more tests to look for signs of cancer.\n- Follow-up tests or treatment that you may not have needed.\n- Getting a false-negative result means that your test results appear normal, but there are precancer or cancerous cells. A false-negative may lead to:\n- You may delay seeking treatment even if you have symptoms.\nShould I be screened for cervical cancer?\nTalk with your provider about how often you should be screened for cervical cancer and which tests you should get. This will depend on your age and health history. If you have a cervix, it's recommended that you have your first Pap smear at age 21 and begin screening with an HPV test at age 25. You may need screening more often if you:\n- Had an abnormal HPV test, Pap smear, or cervical biopsy in the recent past.\n- Have had a diagnosis of cervical cancer.\n- Have a weakened immune system.\n- Were exposed to a drug called DES (Diethylstilbestrol) before you were born. Between the years 1940-1971, DES was sometimes prescribed to prevent miscarriages.\nIf you are over age 65 and have had regular Pap smear screenings with normal results, your provider may tell you that you no longer need them. If you have HIV, you may need to continue screenings after age 65.\nYou don't need cervical cancer screening if you had a total hysterectomy (surgery to remove your uterus and cervix) because of a condition that was not cancer. But if your hysterectomy was related to cervical cancer or precancer, ask your provider whether you need screening.",
+  "sha256": "9fa458b1aaa7f5f417966120d1594a633105f1d646f0909730d1c38b9e43be7b"
+}

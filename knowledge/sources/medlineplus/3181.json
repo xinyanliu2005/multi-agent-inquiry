@@ -1,0 +1,45 @@
+{
+  "id": "3181",
+  "title": "COVID-19 (Coronavirus Disease 2019)",
+  "url": "https://medlineplus.gov/covid19coronavirusdisease2019.html",
+  "snapshot": "2026-12-05",
+  "date_created": "08/18/2020",
+  "also_called": [
+    "COVID-19",
+    "Coronavirus"
+  ],
+  "see_references": [],
+  "groups": [
+    "Infections",
+    "Lungs and Breathing"
+  ],
+  "related": [
+    {
+      "id": "7607",
+      "title": "Cleaning, Disinfecting, and Sanitizing"
+    },
+    {
+      "id": "7627",
+      "title": "COVID-19 Testing"
+    },
+    {
+      "id": "7647",
+      "title": "COVID-19 Vaccines"
+    },
+    {
+      "id": "4182",
+      "title": "Germs and Hygiene"
+    },
+    {
+      "id": "7807",
+      "title": "Long COVID"
+    },
+    {
+      "id": "363",
+      "title": "Pneumonia"
+    }
+  ],
+  "credit": "",
+  "text": "COVID-19 (coronavirus disease 2019) is an illness caused by a virus. This virus is a coronavirus called SARS-CoV-2. It spreads when a person who has the infection breathes out droplets and very small particles that contain the virus. On this page, you'll find links to resources on important issues such as symptoms, risks, and how you can protect yourself and your family.\nWe also have pages on:\n- COVID-19 testing\n- COVID-19 vaccines\n- Long COVID",
+  "sha256": "d60025d7b59525ff84164fb2f7abe1a16c11dbb308ad2ba70ecfe0d73820351c"
+}

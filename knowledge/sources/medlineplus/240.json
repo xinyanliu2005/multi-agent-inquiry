@@ -1,0 +1,64 @@
+{
+  "id": "240",
+  "title": "First Aid",
+  "url": "https://medlineplus.gov/firstaid.html",
+  "snapshot": "2026-12-05",
+  "date_created": "06/28/1999",
+  "also_called": [],
+  "see_references": [
+    "Accidents"
+  ],
+  "groups": [
+    "Injuries and Wounds",
+    "Safety Issues"
+  ],
+  "related": [
+    {
+      "id": "161",
+      "title": "Animal Bites"
+    },
+    {
+      "id": "176",
+      "title": "Burns"
+    },
+    {
+      "id": "1544",
+      "title": "Choking"
+    },
+    {
+      "id": "3639",
+      "title": "CPR"
+    },
+    {
+      "id": "530",
+      "title": "Disaster Preparation and Recovery"
+    },
+    {
+      "id": "3873",
+      "title": "Emergency Medical Services"
+    },
+    {
+      "id": "5607",
+      "title": "Foreign Bodies"
+    },
+    {
+      "id": "280",
+      "title": "Heat Illness"
+    },
+    {
+      "id": "291",
+      "title": "Hypothermia"
+    },
+    {
+      "id": "526",
+      "title": "Insect Bites and Stings"
+    },
+    {
+      "id": "5717",
+      "title": "Shock"
+    }
+  ],
+  "credit": "",
+  "text": "What is first aid?\nAccidents happen. Someone starts to choke, gets stung by a bee, sprains an ankle, or gets a minor burn or cut while cooking. First aid is the care you give right away for an injury or sudden illness before medical help arrives. Knowing basic first aid, and when to call 911, can help you stay calm and act quickly.\nWhen is 911 needed?\nCall 911 right away for life-threatening emergencies, such as when someone collapses, can't breathe, or is unresponsive. While you wait for help, you may be able to save a life:\n- Cardiopulmonary resuscitation (CPR) can help someone whose heart or breathing has stopped. An automated external defibrillator (AED) can also help. It's used along with CPR to help someone in cardiac arrest. You'll often find one in public places like gyms, airports, and offices.\n- Back blows and abdominal thrusts (Heimlich maneuver) can help someone who is choking.\nWhat are the treatments for common injuries?\nConsider taking a CPR or first aid class to build hands-on skills you can use in an emergency. You may also learn to handle many common injuries, these may include:\n- Cuts and scrapes\n- Rinse the area with clean water.\n- Apply firm, steady pressure with gauze to stop the bleeding.\n- If blood soaks through, add more gauze on top rather than removing the first layer, and keep applying pressure.\n- Seek medical care if the bleeding doesn't stop after 10 minutes of firm pressure, or if the wound is deep, gaping, or caused by a dirty or rusty object.\n- Poisoning\nIf someone swallows something dangerous, call Poison Control at 1-800-222-1222. They can often help you figure out what to do, including whether you need to call 911 or go to the emergency room.\n- Heat-related illness\nLearn how to recognize and respond to heat-related illnesses and other common emergencies before they become serious.\nWhat should be in a basic first aid kit?\nIt's a good idea to keep a first aid kit at home and in your car. First aid kits come in many types and sizes. Some are built for specific needs like travel, workplaces, or sports, and include more supplies than a basic kit. You can create your own first aid kit that includes personal items such as emergency phone numbers or medicines.\nA basic first aid kit should include:\n- Adhesive bandages\n- Sterile gauze pads\n- Adhesive tape\n- Antiseptic wipes\n- Disposable gloves\n- Scissors\n- A first-aid guide, so you know how to use each item\nCheck the kit regularly to replace expired items.",
+  "sha256": "cacae14d5bc9b8126de3cc20d99e40f4a77de20ddea8df501df57a77d687bf74"
+}

@@ -1,0 +1,46 @@
+{
+  "id": "3593",
+  "title": "Dietary Fats",
+  "url": "https://medlineplus.gov/dietaryfats.html",
+  "snapshot": "2026-12-05",
+  "date_created": "09/02/2003",
+  "also_called": [
+    "Lipids",
+    "Monounsaturated fat",
+    "Polyunsaturated fat",
+    "Saturated fat"
+  ],
+  "see_references": [
+    "Fats, Dietary",
+    "Omega-3 Fatty Acids",
+    "Trans Fats"
+  ],
+  "groups": [
+    "Food and Nutrition"
+  ],
+  "related": [
+    {
+      "id": "26",
+      "title": "Cholesterol"
+    },
+    {
+      "id": "1598",
+      "title": "How to Prevent Heart Disease"
+    },
+    {
+      "id": "6387",
+      "title": "Lipid Metabolism Disorders"
+    },
+    {
+      "id": "36",
+      "title": "Nutrition"
+    },
+    {
+      "id": "4277",
+      "title": "Triglycerides"
+    }
+  ],
+  "credit": "NIH: National Heart, Lung, and Blood Institute",
+  "text": "Fat is a type of nutrient. You need some fat in your diet but not too much. Fats give you energy and help your body absorb vitamins. Dietary fat also plays a major role in your cholesterol levels.\nBut not all fats are the same. You should try to avoid:\n- Saturated fats such as butter, solid shortening, and lard\n- Trans fats. These are found in vegetable shortenings, some margarines, crackers, cookies, snack foods, and other foods made with or fried in partially hydrogenated oils (PHOs). By 2018, most U.S. companies will not be allowed to add PHOs to food.\nTry to replace them with oils such as canola, olive, safflower, sesame, or sunflower. Of course, eating too much fat will put on the pounds. Fat has twice as many calories as proteins or carbohydrates.",
+  "sha256": "022a390d20dd714de9ae3d72a55950b958f5950c426f1c4241cfab701c92b5f6"
+}

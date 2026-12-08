@@ -1,0 +1,44 @@
+{
+  "id": "6322",
+  "title": "Tetanus, Diphtheria, and Pertussis Vaccines",
+  "url": "https://medlineplus.gov/tetanusdiphtheriaandpertussisvaccines.html",
+  "snapshot": "2026-12-05",
+  "date_created": "01/19/2016",
+  "also_called": [
+    "DTaP",
+    "DTaP/Tdap/Td",
+    "Td",
+    "Td vaccination booster",
+    "Tdap",
+    "Tetanus booster"
+  ],
+  "see_references": [],
+  "groups": [
+    "Immune System"
+  ],
+  "related": [
+    {
+      "id": "1342",
+      "title": "Childhood Vaccines"
+    },
+    {
+      "id": "1512",
+      "title": "Diphtheria"
+    },
+    {
+      "id": "435",
+      "title": "Tetanus"
+    },
+    {
+      "id": "294",
+      "title": "Vaccines"
+    },
+    {
+      "id": "461",
+      "title": "Whooping Cough"
+    }
+  ],
+  "credit": "Centers for Disease Control and Prevention",
+  "text": "Tetanus, diphtheria, and pertussis (whooping cough) are serious bacterial infections:\n- Tetanus is an uncommon disease that requires immediate treatment in a hospital. It causes painful tightening of the muscles, usually all over the body. It can lead to \"locking\" of the jaw.\n- Diphtheria usually affects the nose and throat. But it can also affect the skin and other body parts.\n- Whooping cough can cause uncontrollable coughing fits. It may begin like a cold, but unlike a cold, the coughing can last for weeks or months.\nVaccines can protect you from these diseases. In the U.S., there are three combination vaccines:\n- DTaP (diphtheria, tetanus, and pertussis) prevents all three diseases. It is for babies and children under age 7. There are several different DTaP vaccines. Some of them also protect against other diseases.\n- Tdap (tetanus, diphtheria, and pertussis) also prevents all three diseases. It is for older children and adults.\n- Td (tetanus and diphtheria) prevents those two diseases. It is for older children and adults. It is usually given as a booster dose every 10 years. You may also get it after 5 years if you get a severe or dirty wound or burn.\nSome people should not get these vaccines, including those who have had severe reactions to the shots before. Check with your health care provider first if you have seizures, a neurologic problem, or Guillain-Barre syndrome.\nPeople with minor illnesses such as a cold can get vaccinated. But those who are more ill may need wait until they feel better before getting some vaccines.",
+  "sha256": "8fb3e1fe9274c4817b4e2eae06608d45d08b5c57dfd6983ae485674902f28607"
+}

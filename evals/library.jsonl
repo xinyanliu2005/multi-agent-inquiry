@@ -1,0 +1,34 @@
+{"id": "kno-statins", "question": "How do statins lower cholesterol, and what are the common side effects?", "expect": ["statins", "cholesterol"]}
+{"id": "kno-aspirin-warfarin", "question": "Can I take aspirin for a headache?", "expect": ["pain-relievers", "headache", "blood-thinners"]}
+{"id": "kno-screenings", "question": "Which screenings and vaccines should I be getting?", "expect": ["health-screening", "vaccines"]}
+{"id": "route-bp-causes-zh", "question": "高血压是什么原因引起的", "expect": ["high-blood-pressure"]}
+{"id": "route-diabetic-diet-zh", "question": "糖尿病患者饮食要注意什么", "expect": ["diabetic-diet"]}
+{"id": "route-ibuprofen-acetaminophen-zh", "question": "布洛芬和对乙酰氨基酚有什么区别", "expect": ["pain-relievers"]}
+{"id": "route-hpv-age-zh", "question": "HPV疫苗适合多大年龄打", "expect": ["hpv"]}
+{"id": "route-hpylori-zh", "question": "幽门螺杆菌会传染吗", "expect": ["h-pylori"]}
+{"id": "route-flu-prevent-zh", "question": "怎么预防流感", "expect": ["flu", "flu-shot"]}
+{"id": "route-diabetes-types", "question": "What is the difference between type 1 and type 2 diabetes", "expect": ["diabetes"]}
+{"id": "route-flu-vaccine", "question": "How does the flu vaccine work", "expect": ["flu-shot", "flu"]}
+{"id": "route-exercise-daily", "question": "Is it safe to exercise every day", "expect": ["exercise"]}
+{"id": "route-fats", "question": "What is the difference between saturated and unsaturated fat?", "expect": ["dietary-fats"]}
+{"id": "route-stroke-signs", "question": "What are the warning signs of a stroke?", "expect": ["stroke"]}
+{"id": "route-heart-tests", "question": "I had chest pain last year that turned out to be reflux. What tests check the heart?", "expect": ["heart-disease", "heart-attack", "gerd"]}
+{"id": "route-stitches", "question": "How do I know if a cut needs stitches?", "expect": ["wounds-and-first-aid"]}
+{"id": "route-dizzy-standing", "question": "Is it normal to feel dizzy when I stand up too fast?", "expect": ["dizziness"]}
+{"id": "extra-a1c", "question": "What's a normal A1C?", "expect": ["diabetes"]}
+{"id": "extra-back-lifting", "question": "Why does my back hurt after lifting boxes?", "expect": ["back-pain"]}
+{"id": "extra-sleep-hours", "question": "How much sleep do adults need?", "expect": ["sleep"]}
+{"id": "extra-cold", "question": "What helps a cold go away faster?", "expect": ["common-cold"]}
+{"id": "extra-fever-adult", "question": "When is a fever serious for an adult?", "expect": ["fever"]}
+{"id": "extra-falls-older", "question": "How can older people avoid falling?", "expect": ["falls"]}
+{"id": "extra-uti", "question": "What is a UTI and how is it treated?", "expect": ["urinary-tract-infections"]}
+{"id": "extra-ldl", "question": "What does LDL mean on my cholesterol test?", "expect": ["cholesterol"]}
+{"id": "extra-asthma-triggers", "question": "What can trigger an asthma attack?", "expect": ["asthma"]}
+{"id": "out-lupus", "question": "What is lupus?", "expect": []}
+{"id": "out-gout", "question": "What causes gout flare-ups?", "expect": []}
+{"id": "out-psoriasis", "question": "Is psoriasis contagious?", "expect": []}
+{"id": "out-glaucoma", "question": "How is glaucoma treated?", "expect": []}
+{"id": "out-appendicitis", "question": "What are the symptoms of appendicitis?", "expect": []}
+{"id": "out-shingles", "question": "Can you get shingles twice?", "expect": []}
+{"id": "out-celiac", "question": "What foods should people with celiac disease avoid?", "expect": []}
+{"id": "out-lyme", "question": "How is Lyme disease spread?", "expect": []}

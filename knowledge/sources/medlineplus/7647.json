@@ -1,0 +1,38 @@
+{
+  "id": "7647",
+  "title": "COVID-19 Vaccines",
+  "url": "https://medlineplus.gov/covid19vaccines.html",
+  "snapshot": "2026-12-05",
+  "date_created": "11/09/2020",
+  "also_called": [],
+  "see_references": [],
+  "groups": [
+    "Infections",
+    "Immune System"
+  ],
+  "related": [
+    {
+      "id": "1342",
+      "title": "Childhood Vaccines"
+    },
+    {
+      "id": "3181",
+      "title": "COVID-19 (Coronavirus Disease 2019)"
+    },
+    {
+      "id": "7627",
+      "title": "COVID-19 Testing"
+    },
+    {
+      "id": "7807",
+      "title": "Long COVID"
+    },
+    {
+      "id": "294",
+      "title": "Vaccines"
+    }
+  ],
+  "credit": "Centers for Disease Control and Prevention",
+  "text": "COVID-19 (coronavirus disease 2019) is an illness caused by a virus. This virus is a coronavirus called SARS-CoV-2. Most people with COVID-19 have mild symptoms, but some people become very sick. You can protect yourself by getting a COVID-19 vaccine. The vaccines might help keep you from getting sick from COVID-19. And if you do get sick, the vaccines can reduce your risk for:\n- Needing to go to urgent care or the emergency room\n- Getting severe illness\n- Being hospitalized\n- Dying\n- Getting long COVID\nIt's important to stay up to date with the COVID-19 vaccines. Contact your health care provider if you don't know when you need another vaccine or if you have other questions about the vaccines.",
+  "sha256": "ff597f8e337778d643fafa3b90f6dbe34c331cb372d6a1cdf5a494934c14955a"
+}

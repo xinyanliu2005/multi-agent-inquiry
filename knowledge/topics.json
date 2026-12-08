@@ -1,0 +1,84 @@
+{
+  "about": "The health library's page plan: one entry per page, with the MedlinePlus health topics (id and title) it is written from. 'why' records what made the page worth having: an eval case, or a common question. Edit this file to add a page, then run `python -m inquiry.library snapshot` and `build`.",
+  "pages": [
+    {"id": "statins", "title": "Statins", "why": "quality eval kno-statins", "sources": [
+      {"id": "4909", "title": "Statins"}, {"id": "6811", "title": "Cholesterol Medicines"}]},
+    {"id": "cholesterol", "title": "Cholesterol", "why": "quality eval kno-statins", "sources": [
+      {"id": "26", "title": "Cholesterol"}, {"id": "6781", "title": "Cholesterol Levels: What You Need to Know"},
+      {"id": "6783", "title": "LDL: The \"Bad\" Cholesterol"}, {"id": "6785", "title": "HDL: The \"Good\" Cholesterol"},
+      {"id": "6809", "title": "How to Lower Cholesterol"}]},
+    {"id": "dietary-fats", "title": "Dietary fats", "why": "routing eval: saturated vs unsaturated fat", "sources": [
+      {"id": "3593", "title": "Dietary Fats"}, {"id": "6807", "title": "How to Lower Cholesterol with Diet"}]},
+    {"id": "blood-thinners", "title": "Blood thinners", "why": "quality eval kno-aspirin-warfarin", "sources": [
+      {"id": "4861", "title": "Blood Thinners"}]},
+    {"id": "pain-relievers", "title": "Pain relievers", "why": "quality eval kno-aspirin-warfarin; routing eval: ibuprofen vs acetaminophen", "sources": [
+      {"id": "4059", "title": "Pain Relievers"}]},
+    {"id": "headache", "title": "Headache and migraine", "why": "quality eval kno-aspirin-warfarin", "sources": [
+      {"id": "273", "title": "Headache"}, {"id": "3157", "title": "Migraine"}]},
+    {"id": "health-screening", "title": "Health screenings", "why": "quality eval kno-screenings", "sources": [
+      {"id": "4482", "title": "Health Screening"}, {"id": "6206", "title": "Cervical Cancer Screening"},
+      {"id": "6208", "title": "Prostate Cancer Screening"}]},
+    {"id": "vaccines", "title": "Vaccines", "why": "quality eval kno-screenings", "sources": [
+      {"id": "294", "title": "Vaccines"}, {"id": "7667", "title": "Vaccine Safety"},
+      {"id": "6322", "title": "Tetanus, Diphtheria, and Pertussis Vaccines"}]},
+    {"id": "high-blood-pressure", "title": "High blood pressure", "why": "routing eval: causes of high blood pressure", "sources": [
+      {"id": "34", "title": "High Blood Pressure"}, {"id": "6450", "title": "How to Prevent High Blood Pressure"}]},
+    {"id": "dizziness", "title": "Dizziness and low blood pressure", "why": "routing eval: dizzy on standing up", "sources": [
+      {"id": "216", "title": "Dizziness and Vertigo"}, {"id": "1225", "title": "Low Blood Pressure"}]},
+    {"id": "diabetes", "title": "Diabetes", "why": "routing eval: type 1 vs type 2 diabetes", "sources": [
+      {"id": "4", "title": "Diabetes"}, {"id": "1339", "title": "Diabetes Type 1"}, {"id": "5930", "title": "Diabetes Type 2"},
+      {"id": "5784", "title": "Prediabetes"}, {"id": "6308", "title": "A1C"}]},
+    {"id": "diabetic-diet", "title": "Diabetic diet", "why": "routing eval: what to eat with diabetes", "sources": [
+      {"id": "3048", "title": "Diabetic Diet"}]},
+    {"id": "hpv", "title": "HPV", "why": "routing eval: HPV vaccine age", "sources": [
+      {"id": "1715", "title": "HPV"}]},
+    {"id": "h-pylori", "title": "H. pylori and peptic ulcers", "why": "routing eval: is H. pylori contagious", "sources": [
+      {"id": "6078", "title": "Helicobacter pylori Infections"}, {"id": "357", "title": "Peptic Ulcer"}]},
+    {"id": "flu", "title": "Flu", "why": "routing eval: preventing the flu", "sources": [
+      {"id": "299", "title": "Flu"}]},
+    {"id": "flu-shot", "title": "Flu shot", "why": "routing eval: how the flu vaccine works", "sources": [
+      {"id": "6236", "title": "Flu Shot"}]},
+    {"id": "exercise", "title": "Exercise and physical fitness", "why": "routing eval: exercising every day", "sources": [
+      {"id": "490", "title": "Exercise and Physical Fitness"}, {"id": "6601", "title": "Benefits of Exercise"},
+      {"id": "6603", "title": "How Much Exercise Do I Need?"}]},
+    {"id": "stroke", "title": "Stroke", "why": "routing eval: stroke warning signs", "sources": [
+      {"id": "8", "title": "Stroke"}, {"id": "6248", "title": "Ischemic Stroke"}, {"id": "6263", "title": "Hemorrhagic Stroke"}]},
+    {"id": "heart-disease", "title": "Heart disease", "why": "routing eval: tests that check the heart", "sources": [
+      {"id": "277", "title": "Heart Diseases"}, {"id": "1598", "title": "How to Prevent Heart Disease"}]},
+    {"id": "heart-attack", "title": "Heart attack", "why": "routing eval: chest pain history, heart tests", "sources": [
+      {"id": "5", "title": "Heart Attack"}]},
+    {"id": "gerd", "title": "GERD and heartburn", "why": "routing eval: chest pain that was reflux", "sources": [
+      {"id": "512", "title": "GERD"}, {"id": "1653", "title": "Heartburn"}]},
+    {"id": "wounds-and-first-aid", "title": "Wounds and first aid", "why": "routing eval: does a cut need stitches", "sources": [
+      {"id": "3858", "title": "Wounds and Injuries"}, {"id": "240", "title": "First Aid"}]},
+    {"id": "asthma", "title": "Asthma", "why": "common question", "sources": [
+      {"id": "2", "title": "Asthma"}]},
+    {"id": "common-cold", "title": "Common cold and cough", "why": "common question", "sources": [
+      {"id": "196", "title": "Common Cold"}, {"id": "1543", "title": "Cough"}, {"id": "4961", "title": "Cold and Cough Medicines"}]},
+    {"id": "covid-19", "title": "COVID-19", "why": "common question", "sources": [
+      {"id": "3181", "title": "COVID-19 (Coronavirus Disease 2019)"}, {"id": "7647", "title": "COVID-19 Vaccines"},
+      {"id": "7627", "title": "COVID-19 Testing"}, {"id": "7807", "title": "Long COVID"}]},
+    {"id": "depression", "title": "Depression", "why": "common question", "sources": [
+      {"id": "113", "title": "Depression"}]},
+    {"id": "anxiety", "title": "Anxiety", "why": "common question", "sources": [
+      {"id": "144", "title": "Anxiety"}]},
+    {"id": "sleep", "title": "Sleep and insomnia", "why": "common question", "sources": [
+      {"id": "6469", "title": "Healthy Sleep"}, {"id": "6055", "title": "Insomnia"}, {"id": "2784", "title": "Sleep Apnea"}]},
+    {"id": "urinary-tract-infections", "title": "Urinary tract infections", "why": "common question", "sources": [
+      {"id": "448", "title": "Urinary Tract Infections"}]},
+    {"id": "back-pain", "title": "Back pain", "why": "common question", "sources": [
+      {"id": "157", "title": "Back Pain"}]},
+    {"id": "fever", "title": "Fever", "why": "common question", "sources": [
+      {"id": "511", "title": "Fever"}]},
+    {"id": "falls", "title": "Falls", "why": "common question (older adults)", "sources": [
+      {"id": "1661", "title": "Falls"}, {"id": "1530", "title": "Exercise for Older Adults"}]},
+    {"id": "osteoporosis", "title": "Osteoporosis", "why": "common question", "sources": [
+      {"id": "37", "title": "Osteoporosis"}]},
+    {"id": "weight-control", "title": "Weight control", "why": "common question (Nutrition Coach topics)", "sources": [
+      {"id": "480", "title": "Weight Control"}, {"id": "61", "title": "Obesity"}, {"id": "5610", "title": "Body Weight"}]},
+    {"id": "nutrition", "title": "Nutrition", "why": "common question (Nutrition Coach topics)", "sources": [
+      {"id": "36", "title": "Nutrition"}, {"id": "1616", "title": "Nutrition for Older Adults"}]},
+    {"id": "kidney-disease", "title": "Kidney disease", "why": "common question", "sources": [
+      {"id": "91", "title": "Kidney Diseases"}, {"id": "5987", "title": "Chronic Kidney Disease"}, {"id": "6382", "title": "Kidney Tests"}]}
+  ]
+}

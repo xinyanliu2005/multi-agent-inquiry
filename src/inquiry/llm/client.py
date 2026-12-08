@@ -213,6 +213,7 @@ class LLMClient(Protocol):
         contents: list[dict[str, Any]],
         schema: type[T],
         thinking: ThinkingLevel,
+        max_output_tokens: int | None = None,
     ) -> T: ...
 
     async def generate_text(
@@ -576,14 +577,17 @@ class GeminiClient:
         contents: list[dict[str, Any]],
         schema: type[T],
         thinking: ThinkingLevel,
+        max_output_tokens: int | None = None,
     ) -> T:
+        """`max_output_tokens` defaults to 4,096 (short structured answers); thinking tokens
+        count toward it, so long outputs (library pages) pass a larger budget."""
         config = types.GenerateContentConfig(
             system_instruction=system,
             response_mime_type="application/json",
             automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
             response_json_schema=json_schema_for(schema),
             thinking_config=types.ThinkingConfig(thinking_level=_THINKING[thinking]),
-            max_output_tokens=4096,
+            max_output_tokens=max_output_tokens or 4096,
         )
 
         async def attempt(use_model: str, claim: Claim) -> T:
